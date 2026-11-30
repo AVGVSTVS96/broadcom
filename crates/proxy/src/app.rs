@@ -256,7 +256,7 @@ impl App {
         let available: Vec<&Account> = state
             .accounts
             .iter()
-            .filter(|a| !a.login.disabled() && a.cool_until <= now)
+            .filter(|a| !a.login.disabled() && a.cool_until <= now && a.blocked(now).is_none())
             .collect();
         let weight = self.weight(&inbound.entrypoint);
         let views = state.views(&available, now, self.config.agent_sdk_factor);
@@ -265,7 +265,7 @@ impl App {
         if let Some(seat) = inbound.session.as_ref().and_then(|s| state.seats.get(s)) {
             match available.iter().position(|a| a.id() == seat.account) {
                 Some(mine) => {
-                    route.moved = pool::move_away(&rows, mine, &state.policy, weight);
+                    route.moved = pool::move_away(&rows, mine, weight);
                     order.retain(|&i| i != mine);
                     if route.moved.is_some() {
                         order.push(mine);
@@ -361,7 +361,7 @@ impl App {
         };
         let mut state = self.state();
         if let Some(a) = state.account_mut(account) {
-            a.observe(reading, now);
+            a.observe(reading.or_held(a.reading), now);
             log_reading(self, a);
         }
         drop(state);
@@ -409,6 +409,19 @@ impl State {
         Some(login.clone())
     }
 
+    /// Writes `fields` onto a Claude login, file first: the pool takes them only once saved.
+    /// `None` when there is no such login.
+    pub fn save_login(
+        &mut self,
+        path: &std::path::Path,
+        fields: serde_json::Map<String, serde_json::Value>,
+    ) -> Option<std::io::Result<()>> {
+        let account = self.accounts.iter_mut().find(|a| a.login.path == path)?;
+        let mut login = account.login.clone();
+        login.fields.extend(fields);
+        Some(login.save().map(|()| account.login = login))
+    }
+
     pub fn account_mut(&mut self, id: &str) -> Option<&mut Account> {
         self.accounts.iter_mut().find(|a| a.id() == id)
     }
@@ -431,6 +444,7 @@ impl State {
                     reading: a.settled(a.reading, now).0.live(now),
                     resets: &a.resets,
                     needs_reauth: a.needs_reauth,
+                    session_cutoff: a.login.cutoffs().ok().and_then(|c| c.five),
                     working,
                     load,
                 }
