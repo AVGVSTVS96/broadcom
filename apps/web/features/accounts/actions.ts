@@ -56,6 +56,26 @@ export const setDisabled = async (name: string, disabled: boolean) =>
     ),
   );
 
+export const setCaps = async (
+  name: string,
+  sessionCutoff: number | null,
+  weeklyCutoff: number | null,
+) =>
+  await changed(
+    run((proxy) =>
+      named(name).pipe(
+        Effect.flatMap((at) =>
+          proxy.send(
+            "PATCH",
+            "/credentials/steering",
+            { name: at, sessionCutoff, weeklyCutoff },
+            Done,
+          ),
+        ),
+      ),
+    ),
+  );
+
 export const removeCredential = async (name: string) =>
   await changed(
     run((proxy) =>

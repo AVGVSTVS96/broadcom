@@ -239,3 +239,33 @@ describe("credit", () => {
     expect(rows[0]?.state.is).toBe("low");
   });
 });
+
+describe("caps", () => {
+  test("an account's own cutoffs come through, and one held back past its cap shows limited", () => {
+    const login = loginOf(
+      credential("a@example.com", {
+        status_message: "Past its own 50% weekly cutoff.",
+        unavailable: true,
+        weeklyCutoff: 50,
+      }),
+    );
+
+    expect([login.weeklyCap, login.sessionCap]).toEqual([50, null]);
+    expect(login.cooling).toBe("Past its own 50% weekly cutoff.");
+    expect(loginOf(credential("b@example.com", { sessionCutoff: null })).sessionCap).toBeNull();
+
+    const rows = accountRows({
+      accounts: {
+        a1: account("a1", "a@example.com", {
+          standing: "limited",
+          week: { ...window(71), cutoff: 50 },
+        }),
+      },
+      credits: [],
+      logins: [login],
+      order: ["a1"],
+    });
+
+    expect(rows[0]?.state.is).toBe("limited");
+  });
+});

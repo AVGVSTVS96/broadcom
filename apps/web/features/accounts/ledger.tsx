@@ -1,6 +1,13 @@
 "use client";
 
-import { EllipsisIcon, PauseIcon, PlayIcon, RotateCwIcon, Trash2Icon } from "lucide-react";
+import {
+  EllipsisIcon,
+  GaugeIcon,
+  PauseIcon,
+  PlayIcon,
+  RotateCwIcon,
+  Trash2Icon,
+} from "lucide-react";
 import { useState, useTransition } from "react";
 import type { ReactNode } from "react";
 import { toast } from "sonner";
@@ -22,9 +29,15 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { Input } from "@/components/ui/input";
 import { hatchStyle } from "@/components/viz/hatch";
 import { fills, texts } from "@/components/viz/meter";
-import { removeCredential, renewCredential, setDisabled } from "@/features/accounts/actions";
+import {
+  removeCredential,
+  renewCredential,
+  setCaps,
+  setDisabled,
+} from "@/features/accounts/actions";
 import { SignIn } from "@/features/accounts/sign-in";
 import { useLive } from "@/lib/live/client";
 import { endsSoon, needsYou } from "@/lib/pool/accounts";
@@ -106,6 +119,7 @@ const Line = ({
   id,
   name,
   state,
+  label,
   plan,
   note,
   first,
@@ -115,6 +129,7 @@ const Line = ({
   id: string;
   name: string;
   state: State;
+  label?: string | undefined;
   plan?: string | undefined;
   note?: string | undefined;
   first: ReactNode;
@@ -134,7 +149,7 @@ const Line = ({
         )}
       </div>
       <div className="pl-4 text-sm text-pretty text-muted-foreground">
-        {[labelOf(state), note].filter(Boolean).join(" · ")}
+        {[label ?? labelOf(state), note].filter(Boolean).join(" · ")}
       </div>
     </div>
     <div className="col-span-3 min-w-0 sm:col-span-1">{first}</div>
@@ -143,9 +158,120 @@ const Line = ({
   </div>
 );
 
+const capOf = (text: string): number | null | undefined => {
+  if (text.trim() === "") {
+    return null;
+  }
+
+  const value = Number(text);
+
+  return Number.isFinite(value) && value > 0 && value <= 100 ? value : undefined;
+};
+
+const capsNote = (login: Login | null) =>
+  login === null
+    ? []
+    : [
+        login.weeklyCap === null ? "" : `capped at ${percent(login.weeklyCap)} weekly`,
+        login.sessionCap === null ? "" : `capped at ${percent(login.sessionCap)} 5-hour`,
+      ].filter(Boolean);
+
+const Caps = ({
+  login,
+  name,
+  open,
+  onOpenChange,
+  act,
+}: {
+  login: Login;
+  name: string;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  act: (task: () => Promise<Outcome<unknown>>, done: string) => void;
+}) => {
+  const [weekly, setWeekly] = useState(login.weeklyCap?.toString() ?? "");
+  const [session, setSession] = useState(login.sessionCap?.toString() ?? "");
+  const weeklyCap = capOf(weekly);
+  const sessionCap = capOf(session);
+  const valid = weeklyCap !== undefined && sessionCap !== undefined;
+
+  const fields = [
+    { label: "Weekly cap", set: setWeekly, value: weekly },
+    { label: "5-hour cap", set: setSession, value: session },
+  ];
+
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (next) {
+          setWeekly(login.weeklyCap?.toString() ?? "");
+          setSession(login.sessionCap?.toString() ?? "");
+        }
+
+        onOpenChange(next);
+      }}
+    >
+      <DialogContent className="p-5">
+        <DialogHeader>
+          <DialogTitle>Cap {name}</DialogTitle>
+          <DialogDescription>
+            Once its usage is past a cap, the pool sends it no new work until that window resets.
+            Requests already running can still go over. Leave a field empty to follow the pool.
+          </DialogDescription>
+        </DialogHeader>
+        <div className="flex flex-wrap gap-4">
+          {fields.map((field) => (
+            <label key={field.label} className="space-y-1.5">
+              <span className="text-sm">{field.label}</span>
+              <span className="flex items-center gap-2">
+                <Input
+                  type="number"
+                  inputMode="decimal"
+                  min={1}
+                  max={100}
+                  placeholder="pool"
+                  className="h-9 w-24 tabular-nums"
+                  value={field.value}
+                  onChange={(event) => {
+                    field.set(event.currentTarget.value);
+                  }}
+                />
+                <span className="text-sm text-muted-foreground">%</span>
+              </span>
+            </label>
+          ))}
+        </div>
+        {valid ? null : <span className="text-sm text-bad">A cap runs above 0 to 100%.</span>}
+        <DialogFooter>
+          <DialogClose render={<Button variant="ghost" />}>Cancel</DialogClose>
+          <DialogClose
+            render={<Button disabled={!valid} />}
+            onClick={() => {
+              if (weeklyCap === undefined || sessionCap === undefined) {
+                return;
+              }
+
+              act(
+                async () => await setCaps(login.name, sessionCap, weeklyCap),
+                weeklyCap === null && sessionCap === null
+                  ? `${name} follows the pool again`
+                  : `${name} is capped`,
+              );
+            }}
+          >
+            Save
+          </DialogClose>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+};
+
 const Actions = ({ login, name, working }: { login: Login; name: string; working: number }) => {
   const [pending, startTransition] = useTransition();
   const [removing, setRemoving] = useState(false);
+  const [capping, setCapping] = useState(false);
 
   const act = (task: () => Promise<Outcome<unknown>>, done: string) => {
     startTransition(async () => {
@@ -194,6 +320,16 @@ const Actions = ({ login, name, working }: { login: Login; name: string; working
             <RotateCwIcon />
             Refresh sign-in
           </DropdownMenuItem>
+          {login.provider === "claude" ? (
+            <DropdownMenuItem
+              onClick={() => {
+                setCapping(true);
+              }}
+            >
+              <GaugeIcon />
+              Set cap…
+            </DropdownMenuItem>
+          ) : null}
           <DropdownMenuSeparator />
           <DropdownMenuItem
             variant="destructive"
@@ -206,6 +342,7 @@ const Actions = ({ login, name, working }: { login: Login; name: string; working
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
+      <Caps login={login} name={name} open={capping} onOpenChange={setCapping} act={act} />
       <Dialog open={removing} onOpenChange={setRemoving}>
         <DialogContent className="p-5">
           <DialogHeader>
@@ -234,12 +371,24 @@ const Actions = ({ login, name, working }: { login: Login; name: string; working
   );
 };
 
+const capReason = /^(?:Past its own|Waiting for its first usage reading)/u;
+
+const heldByCap = (row: Row) =>
+  (row.state.is === "cooling" || row.state.is === "limited") &&
+  capReason.test(row.login?.cooling ?? "");
+
 const planNote = (row: Row, working: number) => {
   if (row.state.is === "error") {
     return row.state.message;
   }
 
-  return working > 0 ? `${working} working` : undefined;
+  const held = heldByCap(row) ? (row.login?.cooling ?? "") : "";
+
+  const parts = [held, ...capsNote(row.login), working > 0 ? `${working} working` : ""].filter(
+    Boolean,
+  );
+
+  return parts.length === 0 ? undefined : parts.join(" · ");
 };
 
 const UsageWindow = ({
@@ -320,6 +469,7 @@ export const PlanLine = ({ row, now }: { row: Row; now: number }) => {
       id={account?.id ?? row.key}
       name={row.name}
       state={row.state}
+      label={heldByCap(row) ? "Held at its cap" : undefined}
       plan={account?.plan}
       note={planNote(row, working)}
       first={

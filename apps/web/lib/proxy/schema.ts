@@ -224,9 +224,11 @@ export const Credential = Schema.Struct({
   name: Schema.String,
   provider: Schema.String,
   requires_sign_in: Schema.optionalKey(Schema.Boolean),
+  sessionCutoff: Schema.optionalKey(Schema.NullOr(Schema.Number)),
   status: Schema.String,
   status_message: Schema.optionalKey(Schema.String),
   unavailable: Schema.optionalKey(Schema.Boolean),
+  weeklyCutoff: Schema.optionalKey(Schema.NullOr(Schema.Number)),
 });
 
 export type Credential = typeof Credential.Type;

@@ -40,7 +40,7 @@ That checks the pool takes the key, sets `ANTHROPIC_BASE_URL` and `ANTHROPIC_AUT
 
 ### Cap one account
 
-An account can have cutoffs of its own, in place of the pool's: `sessionCutoff` (percent of its five-hour limit) and `weeklyCutoff` (percent of its week), each above 0 and at most 100. Past either one, the pool sends that account no new request: not a new session, not its own sessions, not a failover, and not as a last resort, so with nothing else left the client gets a 429. Set them on the dashboard's API or in the login file (read again within a minute):
+An account can have cutoffs of its own, in place of the pool's: `sessionCutoff` (percent of its five-hour limit) and `weeklyCutoff` (percent of its week), each above 0 and at most 100. Past either one, the pool sends that account no new request: not a new session, not its own sessions, not a failover, and not as a last resort, so with nothing else left the client gets a 429. Set them on the dashboard (an account's menu, then Set cap…), through the management API, or in the login file (read again within a minute):
 
 ```sh
 curl -X PATCH -H "Authorization: Bearer $(cat ~/.config/broadcom-proxy/management-key)" \
