@@ -59,6 +59,40 @@ impl Reading {
             at: self.at,
         }
     }
+
+    /// A response that reports one window says nothing about the other, so the held one stays.
+    /// It still lapses at its own reset time through `live`.
+    #[must_use]
+    pub fn or_held(self, held: Reading) -> Self {
+        Self {
+            five_hour: self.five_hour.or(held.five_hour),
+            week: self.week.or(held.week),
+            at: self.at,
+        }
+    }
+}
+
+/// An account's own cutoffs from its login file. `None` follows the pool's policy.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Cutoffs {
+    pub five: Option<f64>,
+    pub week: Option<f64>,
+}
+
+impl Cutoffs {
+    /// Why the account takes no new work under its own cutoffs, if it doesn't. An account with
+    /// a cutoff and no reading yet waits for one, so a cap never starts out unenforced.
+    pub fn blocked(&self, r: Reading) -> Option<String> {
+        if (self.five.is_some() || self.week.is_some()) && r.at == 0 {
+            return Some("Waiting for its first usage reading.".into());
+        }
+        let past = |cutoff: Option<f64>, w: Option<Window>, name: &str| {
+            cutoff
+                .filter(|&c| w.map_or(0.0, |w| w.used) >= c)
+                .map(|c| format!("Past its own {c}% {name} cutoff."))
+        };
+        past(self.five, r.five_hour, "five-hour").or_else(|| past(self.week, r.week, "weekly"))
+    }
 }
 
 /// A limit reset an account holds.
@@ -125,6 +159,8 @@ pub struct View<'a> {
     pub reading: Reading,
     pub resets: &'a [Reset],
     pub needs_reauth: bool,
+    /// The account's own five-hour cutoff, in place of the pool's.
+    pub session_cutoff: Option<f64>,
     /// Sessions seen on the account in the last two minutes.
     pub working: usize,
     /// Those sessions' five-hour weight, Agent SDK ones counting more.
@@ -137,6 +173,7 @@ pub struct Row {
     pub index: usize,
     pub five: f64,
     pub week: f64,
+    pub session_cutoff: f64,
     pub week_cutoff: f64,
     pub usable: bool,
     pub open: bool,
@@ -216,7 +253,8 @@ fn row(index: usize, v: &View, policy: &Policy, now: i64, weight: f64) -> Row {
     } else {
         policy.weekly_cutoff
     };
-    let five_room = policy.session_cutoff - five;
+    let session_cutoff = v.session_cutoff.unwrap_or(policy.session_cutoff);
+    let five_room = session_cutoff - five;
     let week_room = week_cutoff - week;
     let room = five_room / (load + incoming);
     let week_resets_at = r
@@ -237,11 +275,12 @@ fn row(index: usize, v: &View, policy: &Policy, now: i64, weight: f64) -> Row {
         index,
         five,
         week,
+        session_cutoff,
         week_cutoff,
         usable: five_room > 0.0 && week_room > 0.0 && !v.needs_reauth,
         open: five < 100.0 && week < 100.0 && !v.needs_reauth,
         known: r.at > 0,
-        comfortable: room >= policy.session_cutoff / f64::from(policy.agents_per_account)
+        comfortable: room >= session_cutoff / f64::from(policy.agents_per_account)
             && week_room >= 5.0,
         holds_reset,
         needs_reauth: v.needs_reauth,
@@ -287,18 +326,18 @@ fn order(a: &Row, b: &Row) -> Ordering {
 /// Whether a session on the account at `index` should leave it: `Over` past a cutoff when
 /// any other account is usable, `Early` nearing one when a calm account is free. An Agent
 /// SDK session nears the five-hour cutoff faster, so its margin is wider by its weight.
-pub fn move_away(rows: &[Row], index: usize, policy: &Policy, weight: f64) -> Option<Cause> {
+pub fn move_away(rows: &[Row], index: usize, weight: f64) -> Option<Cause> {
     let mine = rows.iter().find(|r| r.index == index)?;
     let urgent = !mine.usable;
     let soon =
-        mine.five >= policy.session_cutoff - MARGIN * weight || mine.week_cutoff - mine.week < 5.0;
+        mine.five >= mine.session_cutoff - MARGIN * weight || mine.week_cutoff - mine.week < 5.0;
     if !urgent && !soon {
         return None;
     }
     let calm = |r: &Row| {
         r.usable
             && r.comfortable
-            && r.five < policy.session_cutoff - MARGIN
+            && r.five < r.session_cutoff - MARGIN
             && r.week_cutoff - r.week >= 5.0
     };
     let better = rows
@@ -562,9 +601,9 @@ mod tests {
             view("calm", 10.0, 30.0, 48 * HOUR),
         ];
         let rows = rank(&views, &policy, NOW, 1.0);
-        assert_eq!(move_away(&rows, 0, &policy, 1.0), Some(Cause::Early));
+        assert_eq!(move_away(&rows, 0, 1.0), Some(Cause::Early));
         assert_eq!(
-            move_away(&rows, 1, &policy, 1.0),
+            move_away(&rows, 1, 1.0),
             None,
             "moved a session off a calm account"
         );
@@ -575,7 +614,7 @@ mod tests {
         ];
         let rows = rank(&views, &policy, NOW, 1.0);
         assert_eq!(
-            move_away(&rows, 0, &policy, 1.0),
+            move_away(&rows, 0, 1.0),
             None,
             "moved to an account that is no clearer"
         );
@@ -588,12 +627,9 @@ mod tests {
             view("hot", 76.0, 30.0, 48 * HOUR),
             view("calm", 10.0, 30.0, 48 * HOUR),
         ];
+        assert_eq!(move_away(&rank(&views, &policy, NOW, 1.0), 0, 1.0), None);
         assert_eq!(
-            move_away(&rank(&views, &policy, NOW, 1.0), 0, &policy, 1.0),
-            None
-        );
-        assert_eq!(
-            move_away(&rank(&views, &policy, NOW, 1.7), 0, &policy, 1.7),
+            move_away(&rank(&views, &policy, NOW, 1.7), 0, 1.7),
             Some(Cause::Early)
         );
     }
@@ -606,9 +642,78 @@ mod tests {
             view("warm", 82.0, 30.0, 48 * HOUR),
         ];
         assert_eq!(
-            move_away(&rank(&views, &policy, NOW, 1.0), 0, &policy, 1.0),
+            move_away(&rank(&views, &policy, NOW, 1.0), 0, 1.0),
             Some(Cause::Over)
         );
+    }
+
+    #[test]
+    fn cutoff_blocks_an_account_at_its_own_limit_on_either_window() {
+        let capped = Cutoffs {
+            five: Some(50.0),
+            week: Some(60.0),
+        };
+        assert_eq!(capped.blocked(reading(49.0, 59.0, WEEK)), None);
+        assert_eq!(
+            capped.blocked(reading(50.0, 10.0, WEEK)).as_deref(),
+            Some("Past its own 50% five-hour cutoff.")
+        );
+        assert_eq!(
+            capped.blocked(reading(10.0, 60.0, WEEK)).as_deref(),
+            Some("Past its own 60% weekly cutoff.")
+        );
+        assert!(
+            capped.blocked(Reading::default()).is_some(),
+            "a capped account with no reading yet took work"
+        );
+        assert_eq!(Cutoffs::default().blocked(Reading::default()), None);
+    }
+
+    #[test]
+    fn cutoff_of_its_own_shapes_rank_and_hand_back() {
+        let policy = Policy::default();
+        let capped = View {
+            session_cutoff: Some(50.0),
+            ..view("capped", 42.0, 30.0, 48 * HOUR)
+        };
+        let views = [capped.clone(), view("calm", 10.0, 30.0, 48 * HOUR)];
+        let rows = rank(&views, &policy, NOW, 1.0);
+        assert_eq!(views[rows[0].index].label, "calm");
+        assert_eq!(
+            move_away(&rows, 0, 1.0),
+            Some(Cause::Early),
+            "kept a session within 10 points of its own cutoff"
+        );
+        let views = [
+            view("default", 42.0, 30.0, 48 * HOUR),
+            view("calm", 10.0, 30.0, 48 * HOUR),
+        ];
+        assert_eq!(move_away(&rank(&views, &policy, NOW, 1.0), 0, 1.0), None);
+
+        // A peer counts as calm only against its own cutoff.
+        let peer = View {
+            session_cutoff: Some(50.0),
+            ..view("peer", 45.0, 30.0, 48 * HOUR)
+        };
+        let views = [view("hot", 85.0, 30.0, 48 * HOUR), peer];
+        assert_eq!(move_away(&rank(&views, &policy, NOW, 1.0), 0, 1.0), None);
+    }
+
+    #[test]
+    fn header_reading_keeps_the_window_it_omits() {
+        let held = reading(80.0, 30.0, WEEK);
+        let week_only = Reading {
+            five_hour: None,
+            week: Some(Window {
+                used: 31.0,
+                resets_at: NOW + WEEK,
+            }),
+            at: NOW + 1,
+        };
+        let next = week_only.or_held(held);
+        assert_eq!(next.five_hour, held.five_hour);
+        assert_eq!(next.week.map(|w| w.used), Some(31.0));
+        assert_eq!(next.at, NOW + 1);
     }
 
     fn plans(views: &[View]) -> Vec<(String, ResetPlan)> {

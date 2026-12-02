@@ -33,6 +33,7 @@ pub fn router(app: Arc<App>) -> Router<Arc<App>> {
         .route("/deck/accounts/policy", post(policy))
         .route("/credentials", get(credentials).delete(delete_credentials))
         .route("/credentials/status", patch(credential_status))
+        .route("/credentials/steering", patch(credential_steering))
         .route("/credentials/refresh", post(refresh_credential))
         .route("/oauth/auth-url", get(sign_in_start))
         .route("/oauth/status", get(sign_in_status))
@@ -190,8 +191,10 @@ pub fn snapshot(app: &App, policy: Policy, revision: &str) -> (Vec<Value>, Value
         .collect();
     let state = app.state();
     let factor = app.config.agent_sdk_factor;
-    let (enabled, disabled): (Vec<_>, Vec<_>) =
-        state.accounts.iter().partition(|a| !a.login.disabled());
+    let (enabled, disabled): (Vec<_>, Vec<_>) = state
+        .accounts
+        .iter()
+        .partition(|a| !a.login.disabled() && a.blocked(now).is_none());
     let views = state.views(&enabled, now, factor);
     let mut ranked: Vec<(&crate::accounts::Account, Row, Reading)> =
         pool::rank(&views, &policy, now, 1.0)
@@ -218,6 +221,8 @@ pub fn snapshot(app: &App, policy: Policy, revision: &str) -> (Vec<Value>, Value
                     json!({"used": w.used, "cutoff": cutoff, "resetsAt": (w.resets_at != 0).then_some(w.resets_at), "sampledAt": reading.at, "elapsed": elapsed})
                 }
             };
+            let blocked = a.blocked(now).filter(|_| !a.login.disabled());
+            let week_cutoff = a.login.cutoffs().ok().and_then(|c| c.week).unwrap_or(policy.weekly_cutoff);
             let mut account = json!({
                 "id": id,
                 "label": a.label(),
@@ -225,10 +230,10 @@ pub fn snapshot(app: &App, policy: Policy, revision: &str) -> (Vec<Value>, Value
                 "since": a.plan.as_ref().and_then(|p| p.since),
                 "signInUntil": a.login.sign_in_until(),
                 "rank": rank + 1,
-                "standing": standing(a.login.disabled(), row, rank),
-                "reasons": reasons(a.login.disabled(), row, &policy),
-                "fiveHour": window(reading.five_hour, FIVE_HOURS, policy.session_cutoff),
-                "week": window(reading.week, WEEK, policy.weekly_cutoff),
+                "standing": if blocked.is_some() { "limited" } else { standing(a.login.disabled(), row, rank) },
+                "reasons": blocked.map_or_else(|| reasons(a.login.disabled(), row, &policy), |why| vec![why]),
+                "fiveHour": window(reading.five_hour, FIVE_HOURS, row.session_cutoff),
+                "week": window(reading.week, WEEK, week_cutoff),
                 "working": row.working,
                 "idle": seated.saturating_sub(row.working),
                 "heldResets": a.resets.iter().map(|r| json!({"kind": r.kind, "left": r.left, "expiresAt": r.expires_at, "weekly": r.weekly})).collect::<Vec<_>>(),
@@ -243,7 +248,9 @@ pub fn snapshot(app: &App, policy: Policy, revision: &str) -> (Vec<Value>, Value
         })
         .collect();
 
-    let first = ranked.first().filter(|(a, _, _)| !a.login.disabled());
+    let first = ranked
+        .first()
+        .filter(|(a, _, _)| !a.login.disabled() && a.blocked(now).is_none());
     let decision = match first {
         Some((a, row, _)) if row.usable => format!("New sessions go to {}.", a.label()),
         Some((a, row, _)) if row.open => {
@@ -309,11 +316,8 @@ fn reasons(disabled: bool, row: &Row, policy: &Policy) -> Vec<String> {
         return vec!["Turned off.".into()];
     }
     if !row.usable {
-        return vec![if row.five >= policy.session_cutoff {
-            format!(
-                "Past the {}% five-hour cutoff.",
-                number(policy.session_cutoff)
-            )
+        return vec![if row.five >= row.session_cutoff {
+            format!("Past the {}% five-hour cutoff.", number(row.session_cutoff))
         } else {
             format!("Past the {}% weekly cutoff.", number(policy.weekly_cutoff))
         }];
@@ -460,14 +464,28 @@ async fn credentials(State(app): State<Arc<App>>) -> Response {
     let logins = state
         .accounts
         .iter()
-        .map(|a| (&a.login, a.id(), a.needs_reauth, a.cool_until))
-        .chain(state.others.iter().map(|l| (l, l.name(), false, 0)));
+        .map(|a| {
+            (
+                &a.login,
+                a.id(),
+                a.needs_reauth,
+                a.cool_until,
+                a.blocked(now),
+            )
+        })
+        .chain(state.others.iter().map(|l| (l, l.name(), false, 0, None)));
     let list: Vec<Value> = logins
-        .map(|(l, index, needs_reauth, cool_until)| {
+        .map(|(l, index, needs_reauth, cool_until, blocked)| {
             let mut file = json!({"auth_index": index, "name": l.name(), "provider": l.kind(), "disabled": l.disabled(),
                                   "status": if l.disabled() { "disabled" } else if needs_reauth { "error" } else { "active" }});
             if !l.get("email").is_empty() {
                 file["email"] = l.get("email").into();
+            }
+            let c = l.cutoffs().unwrap_or_default();
+            for (key, cutoff) in [("sessionCutoff", c.five), ("weeklyCutoff", c.week)] {
+                if let Some(cutoff) = cutoff {
+                    file[key] = cutoff.into();
+                }
             }
             if needs_reauth {
                 file["requires_sign_in"] = true.into();
@@ -475,6 +493,9 @@ async fn credentials(State(app): State<Arc<App>>) -> Response {
             } else if cool_until > now {
                 file["unavailable"] = true.into();
                 file["status_message"] = format!("Cooling down until {}.", files::when(cool_until)).into();
+            } else if let Some(why) = blocked {
+                file["unavailable"] = true.into();
+                file["status_message"] = why.into();
             }
             file
         })
@@ -507,6 +528,44 @@ async fn credential_status(
     match app.update_login(&path, fields) {
         Some(_) => done(),
         None => fail(StatusCode::NOT_FOUND, "No such credential."),
+    }
+}
+
+/// Sets or clears an account's own cutoffs: `{"name", "sessionCutoff"?, "weeklyCutoff"?}`,
+/// a number above 0 and at most 100, or null to follow the pool again. A field left out stays.
+async fn credential_steering(
+    State(app): State<Arc<App>>,
+    Json(mut body): Json<serde_json::Map<String, Value>>,
+) -> Response {
+    if let Some(refused) = owner_only(&app) {
+        return refused;
+    }
+    let Some(Value::String(name)) = body.remove("name") else {
+        return fail(StatusCode::BAD_REQUEST, "Name the credential file.");
+    };
+    for (key, value) in &body {
+        if !matches!(key.as_str(), "sessionCutoff" | "weeklyCutoff") {
+            return fail(
+                StatusCode::BAD_REQUEST,
+                "Only sessionCutoff and weeklyCutoff can be set.",
+            );
+        }
+        if let Err(message) = crate::accounts::cutoff(Some(value)) {
+            return fail(StatusCode::BAD_REQUEST, message);
+        }
+    }
+    let path = app.config.credentials_dir.join(&name);
+    let saved = app.state().save_login(&path, body);
+    match saved {
+        None => fail(StatusCode::NOT_FOUND, "No such Claude credential."),
+        Some(Err(err)) => fail(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &format!("Not saved: {err}"),
+        ),
+        Some(Ok(())) => {
+            app.changed.notify_one();
+            done()
+        }
     }
 }
 

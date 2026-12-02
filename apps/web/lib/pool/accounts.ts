@@ -12,6 +12,8 @@ export interface Login {
   readonly signIn: boolean;
   readonly error: string | null;
   readonly cooling: string | null;
+  readonly sessionCap: number | null;
+  readonly weeklyCap: number | null;
 }
 
 export interface Credit {
@@ -86,7 +88,9 @@ export const loginOf = (credential: Credential): Login => {
     login: text(credential.email, credential.label, credential.name),
     name: credential.name,
     provider: credential.provider,
+    sessionCap: credential.sessionCutoff ?? null,
     signIn: credential.requires_sign_in === true,
+    weeklyCap: credential.weeklyCutoff ?? null,
   };
 };
 

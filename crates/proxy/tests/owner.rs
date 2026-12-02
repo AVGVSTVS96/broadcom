@@ -600,3 +600,61 @@ async fn a_chatgpt_sign_in_with_a_device_code_writes_the_login() {
         (Some("acc-d"), Some("codex-token"))
     );
 }
+
+#[tokio::test]
+async fn steering_saves_a_cutoff_before_the_pool_uses_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = login(dir.path(), "a", "token-a", &json!({"note": "kept"}));
+    let o = owner(dir).await;
+    let steer = |body: Value| o.manage(reqwest::Method::PATCH, "/credentials/steering", Some(body));
+    let held = || o.app.state().accounts[0].login.cutoffs().unwrap();
+
+    let (status, _) =
+        steer(json!({"name": "claude-a.json", "sessionCutoff": 50, "weeklyCutoff": 70})).await;
+    assert_eq!(status, 200);
+    assert_eq!(read(&file)["sessionCutoff"], 50);
+    assert_eq!(read(&file)["note"], "kept");
+    assert_eq!(held().five, Some(50.0));
+    let (_, listed) = o.manage(reqwest::Method::GET, "/credentials", None).await;
+    assert_eq!(listed["files"][0]["weeklyCutoff"], 70.0);
+
+    for bad in [
+        json!({"name": "claude-a.json", "sessionCutoff": 0}),
+        json!({"name": "claude-a.json", "sessionCutoff": "50"}),
+        json!({"name": "claude-a.json", "pin": true}),
+        json!({"sessionCutoff": 50}),
+    ] {
+        assert_eq!(steer(bad).await.0, 400);
+    }
+    assert_eq!(
+        steer(json!({"name": "claude-z.json", "sessionCutoff": 50}))
+            .await
+            .0,
+        404
+    );
+    assert_eq!(
+        held().five,
+        Some(50.0),
+        "a refused request changed the pool"
+    );
+
+    let (status, _) = steer(json!({"name": "claude-a.json", "sessionCutoff": null})).await;
+    assert_eq!(status, 200);
+    assert_eq!(held().five, None);
+    assert_eq!(held().week, Some(70.0), "a field left out changed");
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let auths = file.parent().unwrap();
+        std::fs::set_permissions(auths, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let (status, _) = steer(json!({"name": "claude-a.json", "sessionCutoff": 40})).await;
+        std::fs::set_permissions(auths, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(status, 500);
+        assert_eq!(
+            held().five,
+            None,
+            "the pool took a cutoff that was never saved"
+        );
+    }
+}

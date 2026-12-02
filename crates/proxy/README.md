@@ -38,6 +38,27 @@ That checks the pool takes the key, sets `ANTHROPIC_BASE_URL` and `ANTHROPIC_AUT
    - **Paid extra usage**, last: a plan past its limits, which Anthropic serves only as extra usage on an account that has it turned on in Claude's settings, then paid API keys, each only while the plan account it names has extra usage on. That switch is the owner's yes to paying; while it's off, nothing paid is spent.
 5. **Held resets.** When every account has used its week, the pool spends a held weekly reset, if one has any.
 
+### Cap one account
+
+An account can have cutoffs of its own, in place of the pool's: `sessionCutoff` (percent of its five-hour limit) and `weeklyCutoff` (percent of its week), each above 0 and at most 100. Past either one, the pool sends that account no new request: not a new session, not its own sessions, not a failover, and not as a last resort, so with nothing else left the client gets a 429. Set them on the dashboard (an account's menu, then Set cap…), through the management API, or in the login file (read again within a minute):
+
+```sh
+curl -X PATCH -H "Authorization: Bearer $(cat ~/.config/broadcom-proxy/management-key)" \
+  -H 'content-type: application/json' -d '{"name":"claude-<id>-<email>.json","sessionCutoff":50,"weeklyCutoff":70}' \
+  http://127.0.0.1:8317/v8/management/credentials/steering
+```
+
+`null` takes a cutoff back to the pool's; a field left out stays as it is. The file is saved before the pool uses the value.
+
+What it does and doesn't promise:
+
+- It acts on usage as last read, from Anthropic's headers and the usage endpoint. Requests already running, and the same account used outside the pool, can still take it past the cutoff. A cap is "no new work once it's seen", not a ceiling Anthropic enforces.
+- A capped account with no reading yet, or a cutoff that isn't a number in range, takes no work until that's fixed; the reason shows on the account.
+- The five-hour cutoff acts only while Anthropic reports a five-hour window for the account; with none reported, only `weeklyCutoff` can hold it back.
+- The five-hour cutoff also shapes ranking, and a session moves off early when its account is within 10 points of its own cutoff (wider for Agent SDK sessions), as it does near the pool's.
+- The weekly cutoff only stops new work. Held weekly resets still plan against the pool's weekly cutoff.
+- Paid API keys follow their plan account's extra-usage switch, not its cutoffs.
+
 ## Config
 
 Optional. Without a file at `~/.config/broadcom-proxy/config.json` (or the path given as the argument), every default applies. A config with every field is in [config.example.json](config.example.json).

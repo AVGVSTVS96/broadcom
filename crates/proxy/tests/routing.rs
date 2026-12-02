@@ -758,3 +758,52 @@ async fn with_every_credential_sitting_out_the_client_hears_when_the_pool_frees_
     assert!((1..=60).contains(&wait), "{wait}");
     assert_eq!(p.up.served(), Vec::<String>::new());
 }
+
+#[tokio::test]
+async fn a_capped_account_takes_no_new_attempt_once_past_its_cutoff() {
+    let p = pool(&[]).await;
+    let usage = |id: &str, five: f64| {
+        p.app.state().account_mut(id).unwrap().reading = broadcom_proxy::pool::Reading {
+            five_hour: Some(broadcom_proxy::pool::Window {
+                used: five,
+                resets_at: i64::MAX / 2,
+            }),
+            week: None,
+            at: 1,
+        };
+    };
+    p.app
+        .state()
+        .account_mut("a")
+        .unwrap()
+        .login
+        .set("sessionCutoff", 50.0);
+    usage("a", 20.0);
+    usage("b", 70.0);
+    p.send("claude-x", Some(SESSION)).await;
+    assert_eq!(
+        p.up.served(),
+        ["token-a"],
+        "the capped account under its cap"
+    );
+
+    usage("a", 50.0);
+    p.up.answer(
+        "token-b",
+        529,
+        r#"{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#,
+    );
+    p.send("claude-x", Some(SESSION)).await;
+    assert_eq!(
+        p.up.served(),
+        ["token-b"],
+        "neither its own session nor a failover went back to the capped account"
+    );
+
+    p.app.state().account_mut("b").unwrap().cool_until = i64::MAX;
+    assert_eq!(p.send("claude-x", Some(SESSION)).await.0, 429);
+    assert!(
+        p.up.served().is_empty(),
+        "used the capped account as a last resort"
+    );
+}

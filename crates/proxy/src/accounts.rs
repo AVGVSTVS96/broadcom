@@ -13,8 +13,21 @@ use sha2::{Digest, Sha256};
 use crate::{
     config::{ApiKeyConfig, hex, read_secret},
     files,
-    pool::{Reading, Reset},
+    pool::{Cutoffs, Reading, Reset},
 };
+
+/// One cutoff as a login file or a steering request holds it: absent or null follows the pool,
+/// otherwise a number above 0 and at most 100.
+pub fn cutoff(v: Option<&Value>) -> Result<Option<f64>, &'static str> {
+    match v {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v
+            .as_f64()
+            .filter(|c| c.is_finite() && *c > 0.0 && *c <= 100.0)
+            .map(Some)
+            .ok_or("A cutoff is a number above 0 and at most 100, or null."),
+    }
+}
 
 /// One OAuth login file, kept whole so a rewrite loses no field another tool wrote.
 #[derive(Clone, Debug)]
@@ -63,6 +76,23 @@ impl Login {
             .get("disabled")
             .and_then(Value::as_bool)
             .unwrap_or(false)
+    }
+
+    /// The account's own cutoffs (`sessionCutoff`, `weeklyCutoff`). A bad value is an error, so
+    /// a cap that doesn't parse never falls back to the pool's looser one.
+    pub fn cutoffs(&self) -> Result<Cutoffs, String> {
+        let read = |key: &str| {
+            cutoff(self.fields.get(key)).map_err(|_| {
+                format!(
+                    "Its {key} in {} must be a number above 0 and at most 100.",
+                    self.name()
+                )
+            })
+        };
+        Ok(Cutoffs {
+            five: read("sessionCutoff")?,
+            week: read("weeklyCutoff")?,
+        })
     }
 
     /// When the access token expires (unix ms).
@@ -171,6 +201,14 @@ impl Account {
             return (r, true);
         }
         (r, false)
+    }
+
+    /// Why the account takes no new work under its own cutoffs, if it doesn't.
+    pub fn blocked(&self, now: i64) -> Option<String> {
+        match self.login.cutoffs() {
+            Ok(c) => c.blocked(self.settled(self.reading, now).0.live(now)),
+            Err(why) => Some(why),
+        }
     }
 
     /// Takes a new reading if it is newer than the one held.
