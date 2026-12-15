@@ -217,6 +217,7 @@ export const Moves = Schema.Struct({ moves: History.fields.moves });
 
 export const Credential = Schema.Struct({
   auth_index: Schema.String,
+  codex_active: Schema.optionalKey(Schema.Boolean),
   created_at: Schema.optionalKey(Schema.String),
   disabled: Schema.Boolean,
   email: Schema.optionalKey(Schema.String),

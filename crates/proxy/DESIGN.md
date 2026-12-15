@@ -23,6 +23,7 @@ agents ──/v1──▶ broadcom-proxy ──▶ api.anthropic.com
 5. **Spend held resets** when every account has used its week.
 6. **Record**: one receipt per upstream attempt, one reading when a limit moves, one seat when a session lands on or leaves an account.
 7. **Serve** accounts, pool, sign-in and policy over HTTP, with a live stream.
+8. **Hand Codex a ChatGPT login**: write the one asked for into Codex's `auth.json` and keep that file current. Codex requests don't go through the proxy; this only switches which account Codex signs in as.
 
 Usage collection (transcripts, other machines, GitHub artifacts, pricing, the usage views, live sessions) is not the proxy's job. It lives in the usage service, which reads the receipts.
 
@@ -90,17 +91,20 @@ JSON over HTTP under `/v8/management`, bearer management key. Shapes match BROAD
 - `GET  /deck/events`: SSE. `snapshot` of live state on connect, `patch` with changed keys (`a:<account>`, `pool`; null = removed), a heartbeat every 20 s. `s:` and `app:` keys belong to the usage service.
 - `GET  /deck/accounts`: last week of limit readings and last day of session moves (`label` null: session names live in the usage service).
 - `POST /deck/accounts/policy`: preview, or save when `revision` (the config file's hash) still matches.
-- `GET  /credentials` → `{files: [{auth_index, name, provider, disabled, status, email?, requires_sign_in?, unavailable?, status_message?}]}`, OAuth logins only (`name` is the file name). `PATCH /credentials/status {name, disabled}`, `DELETE /credentials {names}`, `POST /credentials/refresh {name}`, each answering `{}`.
+- `GET  /credentials` → `{files: [{auth_index, name, provider, disabled, status, email?, codex_active?, requires_sign_in?, unavailable?, status_message?}]}`, OAuth logins only (`name` is the file name; `codex_active` marks the ChatGPT login Codex signs in as). `PATCH /credentials/status {name, disabled}`, `DELETE /credentials {names}`, `POST /credentials/refresh {name}`, each answering `{}`.
 - `GET /oauth/auth-url?provider=claude|codex[&name=<file>]` → `{state, url, flow, user_code?}`; `GET /oauth/status?state=` → `{status: "wait"|"ok"|"error", error?}`; `POST /oauth/callback {provider, code, state}` (or `{provider, redirect_url}`) for Claude; `DELETE /oauth/session?state=`. Both flows work from any device: Claude's hosted page shows a code to paste, ChatGPT's device page takes a code. A new login joins the pool and the stream the moment it's saved; signing in an existing account again (or the login `name` points at) replaces its tokens in its own file.
 - `POST /pool/resets/{account}/spend`.
+- `POST /codex/use {account}` (a ChatGPT login's file name or email) → `{name, email}`: Codex signs in as that login from its next session on.
 
 Anything that writes credentials, refreshes or spends is refused (409) unless the proxy is the account owner.
 
 ## Config
 
-One optional camelCase JSON file (`config.example.json`), every field defaulted (README has the table): listen address, `accountOwner`, client and management key files, credentials and state directories, the account list path, API keys (name, key file, `free` or the account whose extra usage gates a paid key), pool policy, `agentSdkFactor`, reset command. Secrets live in their own files, never inline.
+One optional camelCase JSON file (`config.example.json`), every field defaulted (README has the table): listen address, `accountOwner`, client and management key files, credentials and state directories, the account list path, API keys (name, key file, `free` or the account whose extra usage gates a paid key), pool policy, `agentSdkFactor`, reset command, Codex's `auth.json`. Secrets live in their own files, never inline.
 
 `accountOwner` makes this the one process that refreshes tokens, writes credential files and spends resets. Refresh tokens rotate when used, so a second refresher logs accounts out; a shadow runs with it off and rereads credential files the owner keeps current. Every write to a login (refresh, sign-in, turning it off) goes through one path under the state lock that lays only the changed fields onto the login as it stands, so a refresh can't undo a change made meanwhile or write back a removed login. A rescan takes a file only when it's newer than the copy held.
+
+Codex keeps its sign-in in `auth.json` (`codexAuthFile`, else `$CODEX_HOME`, else `~/.codex`) and refreshes it itself, which would make it a second refresher. It isn't one in practice: Codex refreshes only 5 minutes before its token expires or after a refused request, and rereads `auth.json` first, keeping a newer token it finds there. The proxy refreshes 4 hours ahead and rewrites `auth.json` after every refresh of the login Codex is on (the one whose `account_id` matches the file's), so Codex always finds the newer token. If Codex refreshed anyway, the proxy takes Codex's tokens before it refreshes, since Codex spent the refresh token the proxy held. Switching saves an `auth.json` for an account the proxy doesn't hold as `auth.json.before-broadcom-<account>`, and replaces a symlink there (codex-auth's) instead of writing through it into another account's saved copy. Which login Codex is on lives only in `auth.json`, so `codex login` run by hand shows up as it is.
 
 The credentials directory is rescanned every minute and whenever a token is refused. A policy saved through the API takes effect at once; other config edits take a restart, which the socket makes seamless.
 

@@ -16,6 +16,7 @@ use sha2::{Digest, Sha256};
 use crate::{
     accounts::{Account, Login},
     app::{App, Target},
+    codex,
     config::hex,
     files,
     pool::{HOUR, MINUTE, SECOND},
@@ -78,13 +79,15 @@ pub async fn renew(app: &App, account: &str, failed: &Target) -> Option<String> 
     }
 }
 
-/// Refreshes every login that expires within four hours. Only the account owner runs this.
+/// Whether a login is on and its token expires within four hours.
+pub fn due(l: &Login) -> bool {
+    !l.disabled()
+        && l.expires_at()
+            .is_none_or(|at| at - files::now_ms() <= REFRESH_AHEAD)
+}
+
+/// Refreshes every login that is due. Only the account owner runs this.
 pub async fn refresh_due(app: &App) {
-    let due = |l: &Login| {
-        !l.disabled()
-            && l.expires_at()
-                .is_none_or(|at| at - files::now_ms() <= REFRESH_AHEAD)
-    };
     let paths: Vec<PathBuf> = {
         let state = app.state();
         state
@@ -121,16 +124,22 @@ pub async fn refresh_if(
             .find(|l| l.path == path)
             .cloned()
     };
-    let Some(login) = login else {
+    let Some(mut login) = login else {
         return Err(RefreshError::Failed("the login is gone".into()));
     };
+    let gone = || RefreshError::Failed("the login was removed".into());
+    if let Some(fields) = codex::newer(app, &login) {
+        login = app.update_login(path, fields).ok_or_else(gone)?;
+    }
     if !needed(&login) {
         return Ok(login);
     }
     match refresh(app, &login).await {
-        Ok(fields) => app
-            .update_login(path, fields)
-            .ok_or_else(|| RefreshError::Failed("the login was removed".into())),
+        Ok(fields) => {
+            let login = app.update_login(path, fields).ok_or_else(gone)?;
+            codex::sync(app, &login);
+            Ok(login)
+        }
         Err(err) => {
             if let RefreshError::SignedOut(_) = err {
                 mark_signed_out(app, &login);
@@ -613,11 +622,12 @@ async fn exchange(
         .chain(state.others.iter())
         .find(|l| same(l))
         .map(|l| l.path.clone());
-    if let Some(path) = existing {
-        state.update_login(&path, login.fields);
+    let saved = if let Some(path) = existing {
+        let saved = state.update_login(&path, login.fields);
         if let Some(a) = state.accounts.iter_mut().find(|a| a.login.path == path) {
             a.cool_until = 0;
         }
+        saved
     } else {
         login.path = app.config.credentials_dir.join(&name);
         if kind == "claude" {
@@ -627,13 +637,18 @@ async fn exchange(
             login.set("disabled", false);
         }
         login.save()?;
+        let saved = login.clone();
         if kind == "claude" {
             state.accounts.push(Account::new(login));
         } else {
             state.others.push(login);
         }
-    }
+        Some(saved)
+    };
     drop(guard);
+    if let Some(login) = saved {
+        codex::sync(app, &login);
+    }
     app.changed.notify_one();
     Ok(())
 }
@@ -653,15 +668,19 @@ fn claude_file_name(login: &Login) -> String {
     }
 }
 
-/// Reads the ChatGPT account, email and plan from the id token.
-fn codex_fields(login: &mut Login) {
-    let claims = login
-        .get("id_token")
+/// The claims a JWT carries, unverified; null when it isn't one.
+pub fn jwt_claims(token: &str) -> Value {
+    token
         .split('.')
         .nth(1)
         .and_then(|p| URL_SAFE_NO_PAD.decode(p.trim_end_matches('=')).ok())
         .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-        .unwrap_or_default();
+        .unwrap_or_default()
+}
+
+/// Reads the ChatGPT account, email and plan from the id token.
+fn codex_fields(login: &mut Login) {
+    let claims = jwt_claims(login.get("id_token"));
     let text = |p: &str| {
         claims
             .pointer(p)

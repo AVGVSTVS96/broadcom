@@ -12,6 +12,7 @@ export interface Login {
   readonly signIn: boolean;
   readonly error: string | null;
   readonly cooling: string | null;
+  readonly codexActive: boolean;
 }
 
 export interface Credit {
@@ -80,6 +81,7 @@ export const loginOf = (credential: Credential): Login => {
   const reason = problem.limit ? "Anthropic's rate limit" : problem.text;
 
   return {
+    codexActive: credential.codex_active === true,
     cooling: credential.unavailable === true || problem.limit ? reason : null,
     disabled: credential.disabled,
     error: failed ? text(problem.text, "Sign-in failed") : null,

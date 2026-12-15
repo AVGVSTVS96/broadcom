@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 
 use crate::{
     app::App,
+    codex,
     config::Config,
     files,
     oauth::{self, Provider},
@@ -34,6 +35,7 @@ pub fn router(app: Arc<App>) -> Router<Arc<App>> {
         .route("/credentials", get(credentials).delete(delete_credentials))
         .route("/credentials/status", patch(credential_status))
         .route("/credentials/refresh", post(refresh_credential))
+        .route("/codex/use", post(codex_use))
         .route("/oauth/auth-url", get(sign_in_start))
         .route("/oauth/status", get(sign_in_status))
         .route("/oauth/callback", post(sign_in_callback))
@@ -456,6 +458,7 @@ async fn policy(State(app): State<Arc<App>>, Json(body): Json<PolicyRequest>) ->
 /// Every OAuth login, as BROADCOM's Accounts page lists them.
 async fn credentials(State(app): State<Arc<App>>) -> Response {
     let now = files::now_ms();
+    let codex_account = codex::active_account(&app.config.codex_auth_file());
     let state = app.state();
     let logins = state
         .accounts
@@ -468,6 +471,9 @@ async fn credentials(State(app): State<Arc<App>>) -> Response {
                                   "status": if l.disabled() { "disabled" } else if needs_reauth { "error" } else { "active" }});
             if !l.get("email").is_empty() {
                 file["email"] = l.get("email").into();
+            }
+            if l.kind() == "codex" && codex_account.as_deref() == Some(l.get("account_id")) {
+                file["codex_active"] = true.into();
             }
             if needs_reauth {
                 file["requires_sign_in"] = true.into();
@@ -554,6 +560,22 @@ async fn refresh_credential(State(app): State<Arc<App>>, Json(body): Json<Named>
     match oauth::refresh_if(&app, &path, |_| true).await {
         Ok(_) => done(),
         Err(err) => fail(StatusCode::BAD_GATEWAY, &err.to_string()),
+    }
+}
+
+#[derive(Deserialize)]
+struct CodexUse {
+    account: String,
+}
+
+/// Signs Codex in to a ChatGPT login: `{"account": "<file name or email>"}`.
+async fn codex_use(State(app): State<Arc<App>>, Json(body): Json<CodexUse>) -> Response {
+    if let Some(refused) = owner_only(&app) {
+        return refused;
+    }
+    match codex::switch(&app, body.account.trim()).await {
+        Ok(login) => no_store(json!({"name": login.name(), "email": login.get("email")})),
+        Err((status, message)) => fail(status, &message),
     }
 }
 

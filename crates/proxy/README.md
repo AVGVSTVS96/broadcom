@@ -55,6 +55,7 @@ Optional. Without a file at `~/.config/broadcom-proxy/config.json` (or the path 
 | `agentSdkFactor` | `1.7` | How much faster Agent SDK sessions drain the five-hour limit |
 | `resetCommand` | none | Run as `sh -c '<command> "$1"'` with a line about each reset spent or refused |
 | `accountsFile` | none | Where to write the account list, for tools that name accounts by id |
+| `codexAuthFile` | `$CODEX_HOME/auth.json`, else `~/.codex/auth.json` | Codex's sign-in, which `broadcom-proxy codex` writes a ChatGPT login into |
 
 ## Keep it running
 
@@ -65,6 +66,17 @@ git clone https://github.com/AVGVSTVS96/broadcom && cd broadcom
 cp systemd/broadcom-proxy.* ~/.config/systemd/user/
 systemctl --user enable --now broadcom-proxy.socket
 ```
+
+## Switch Codex accounts
+
+Sign ChatGPT accounts in on BROADCOM's Accounts page, then pick the one Codex uses:
+
+```sh
+broadcom-proxy codex                     # the ChatGPT logins, * on the one Codex uses
+broadcom-proxy codex you@example.com     # Codex signs in as this one from its next session on
+```
+
+The proxy writes the login into Codex's `auth.json` and rewrites it on every refresh, so it stays the login's one refresher. Codex requests still go straight to OpenAI. A Codex session already running keeps its account until you restart it. Whatever `auth.json` held for an account the proxy doesn't know is kept beside it as `auth.json.before-broadcom-<account>`.
 
 ## Coming from CLIProxyAPI
 

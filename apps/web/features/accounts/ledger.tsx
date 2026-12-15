@@ -1,6 +1,13 @@
 "use client";
 
-import { EllipsisIcon, PauseIcon, PlayIcon, RotateCwIcon, Trash2Icon } from "lucide-react";
+import {
+  EllipsisIcon,
+  PauseIcon,
+  PlayIcon,
+  RotateCwIcon,
+  SquareTerminalIcon,
+  Trash2Icon,
+} from "lucide-react";
 import { useState, useTransition } from "react";
 import type { ReactNode } from "react";
 import { toast } from "sonner";
@@ -24,7 +31,12 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { hatchStyle } from "@/components/viz/hatch";
 import { fills, texts } from "@/components/viz/meter";
-import { removeCredential, renewCredential, setDisabled } from "@/features/accounts/actions";
+import {
+  removeCredential,
+  renewCredential,
+  setDisabled,
+  switchCodex,
+} from "@/features/accounts/actions";
 import { SignIn } from "@/features/accounts/sign-in";
 import { useLive } from "@/lib/live/client";
 import { endsSoon, needsYou } from "@/lib/pool/accounts";
@@ -194,6 +206,16 @@ const Actions = ({ login, name, working }: { login: Login; name: string; working
             <RotateCwIcon />
             Refresh sign-in
           </DropdownMenuItem>
+          {login.provider === "codex" && !login.codexActive && !login.disabled ? (
+            <DropdownMenuItem
+              onClick={() => {
+                act(async () => await switchCodex(login.name), `Codex now signs in as ${name}`);
+              }}
+            >
+              <SquareTerminalIcon />
+              Use for Codex
+            </DropdownMenuItem>
+          ) : null}
           <DropdownMenuSeparator />
           <DropdownMenuItem
             variant="destructive"
@@ -237,6 +259,10 @@ const Actions = ({ login, name, working }: { login: Login; name: string; working
 const planNote = (row: Row, working: number) => {
   if (row.state.is === "error") {
     return row.state.message;
+  }
+
+  if (row.login?.codexActive === true) {
+    return "Codex signs in here";
   }
 
   return working > 0 ? `${working} working` : undefined;
