@@ -1,6 +1,7 @@
 use std::{
+    net::{Ipv4Addr, SocketAddr},
     os::fd::{FromRawFd, RawFd},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
 };
@@ -8,7 +9,7 @@ use std::{
 use anyhow::Context;
 use broadcom_proxy::{
     app::{App, Endpoints},
-    config::{Config, ensure_secret},
+    config::{Config, ensure_secret, expand_home, read_secret},
     connect, manage,
     oauth::{self, Provider, Status},
     sampler,
@@ -22,6 +23,8 @@ usage: broadcom-proxy [config.json]        run the pool
        broadcom-proxy login [config.json]  add a Claude account
        broadcom-proxy connect <url>        point Claude Code on this machine at the pool at <url>,
                                            with the key in BROADCOM_KEY or asked for
+       broadcom-proxy codex [account]      list the ChatGPT logins, or sign Codex in to one
+                                           (an email or file name) through the running pool
 
 The config defaults to ~/.config/broadcom-proxy/config.json; without one, every default applies.";
 
@@ -35,6 +38,9 @@ async fn main() -> anyhow::Result<()> {
     if args.first().is_some_and(|a| a == "connect") {
         let url = args.get(1).with_context(|| USAGE.to_string())?;
         return connect(url.trim_end_matches('/')).await;
+    }
+    if args.first().is_some_and(|a| a == "codex") {
+        return codex(args.get(1).map(String::as_str)).await;
     }
     let login = args.first().is_some_and(|a| a == "login");
     if login {
@@ -172,6 +178,76 @@ async fn connect(url: &str) -> anyhow::Result<()> {
         Ok(Err(e)) => Err(e).context("running claude"),
         Err(_) => anyhow::bail!("Claude Code got no answer through {url} in 2 minutes"),
     }
+}
+
+/// Asks the running pool to sign Codex in to `account`, then lists the ChatGPT logins with
+/// the one Codex is on marked.
+async fn codex(account: Option<&str>) -> anyhow::Result<()> {
+    let (config, _) = Config::load(&expand_home(Path::new(
+        "~/.config/broadcom-proxy/config.json",
+    )))?;
+    let key = read_secret(&config.management_key_file)?;
+    let ip = config.listen.ip();
+    let at = SocketAddr::new(
+        if ip.is_unspecified() {
+            Ipv4Addr::LOCALHOST.into()
+        } else {
+            ip
+        },
+        config.listen.port(),
+    );
+    let base = format!("http://{at}/v8/management");
+    let http = reqwest::Client::new();
+    let reach = |e| anyhow::Error::new(e).context(format!("reaching the pool at {at}"));
+    if let Some(account) = account {
+        let response = http
+            .post(format!("{base}/codex/use"))
+            .bearer_auth(&key)
+            .json(&serde_json::json!({"account": account}))
+            .send()
+            .await
+            .map_err(reach)?;
+        let ok = response.status().is_success();
+        let body: serde_json::Value = response.json().await.unwrap_or_default();
+        if !ok {
+            anyhow::bail!("{}", body["error"].as_str().unwrap_or("the pool refused"));
+        }
+        println!(
+            "Codex now signs in as {}. New Codex sessions use it; restart running ones.\n",
+            body["email"].as_str().unwrap_or(account)
+        );
+    }
+    let list: serde_json::Value = http
+        .get(format!("{base}/credentials"))
+        .bearer_auth(&key)
+        .send()
+        .await
+        .map_err(reach)?
+        .json()
+        .await?;
+    let logins: Vec<&serde_json::Value> = list["files"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|f| f["provider"] == "codex")
+        .collect();
+    if logins.is_empty() {
+        println!("No ChatGPT login yet: add one on the dashboard's Accounts page.");
+    }
+    for f in logins {
+        let mark = if f["codex_active"] == true { "*" } else { " " };
+        let off = if f["disabled"] == true {
+            "  (disabled)"
+        } else {
+            ""
+        };
+        println!(
+            "{mark} {}  {}{off}",
+            f["email"].as_str().unwrap_or(""),
+            f["name"].as_str().unwrap_or("")
+        );
+    }
+    Ok(())
 }
 
 /// The socket systemd passed in, which holds the port across restarts, or a fresh one.

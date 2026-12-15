@@ -9,6 +9,7 @@ use axum::{
 
 pub mod accounts;
 pub mod app;
+pub mod codex;
 pub mod config;
 pub mod connect;
 pub mod files;

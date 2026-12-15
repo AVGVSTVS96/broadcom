@@ -145,6 +145,16 @@ async fn upstream(
             }
             ok(json!({"authorization_code": "device-code", "code_verifier": "v"}))
         }
+        "/oauth/token" if form("grant_type") == "refresh_token" => {
+            let n = {
+                let mut all = up.refreshes.lock().unwrap();
+                all.push(form("refresh_token"));
+                all.len()
+            };
+            ok(
+                json!({"access_token": format!("codex-fresh-{n}"), "refresh_token": format!("codex-r-{n}"), "expires_in": 3600}),
+            )
+        }
         "/oauth/token" if form("code") == "device-code" => {
             let claims = json!({"email": "d@example.com",
                                 "https://api.openai.com/auth": {"chatgpt_account_id": "acc-d", "chatgpt_plan_type": "plus"}});
@@ -191,6 +201,33 @@ fn login(dir: &Path, name: &str, token: &str, extra: &Value) -> PathBuf {
     path
 }
 
+/// Writes a ChatGPT login for account `name`, whose token expires at `expires` (unix ms).
+fn codex_login(dir: &Path, name: &str, expires: i64) -> PathBuf {
+    let path = dir.join("auths").join(format!("codex-{name}.json"));
+    let file = json!({"type": "codex", "access_token": format!("t-{name}"), "refresh_token": format!("r-{name}"),
+                      "id_token": format!("id-{name}"), "account_id": format!("acc-{name}"),
+                      "email": format!("{name}@example.com"), "expired": files::utc(expires)});
+    write(&path, &file.to_string());
+    path
+}
+
+/// Codex's sign-in for `account`, as `codex login` writes it.
+fn codex_auth(account: &str, access: &str, refresh: &str) -> String {
+    json!({"auth_mode": "chatgpt", "OPENAI_API_KEY": null, "last_refresh": "2026-01-01T00:00:00Z",
+           "tokens": {"id_token": "id", "access_token": access, "refresh_token": refresh, "account_id": account}})
+    .to_string()
+}
+
+/// An access token that expires at `ms`, as far as anyone reading its claims can tell.
+fn jwt(ms: i64) -> String {
+    format!(
+        "h.{}.s",
+        URL_SAFE_NO_PAD.encode(json!({"exp": ms / 1000}).to_string())
+    )
+}
+
+const LATER: i64 = 4_102_444_800_000; // 2100-01-01
+
 /// An owning proxy over whatever logins are already in `dir`.
 async fn owner(dir: tempfile::TempDir) -> Owner {
     let at = |p: &str| dir.path().join(p);
@@ -199,6 +236,7 @@ async fn owner(dir: tempfile::TempDir) -> Owner {
     let config = json!({
         "listen": "127.0.0.1:0", "accountOwner": true, "clientKeysFile": at("client-keys"),
         "managementKeyFile": at("management-key"), "credentialsDir": at("auths"), "stateDir": at("state"),
+        "codexAuthFile": at("codex/auth.json"),
     });
     write(&at("config.json"), &config.to_string());
     let up = Arc::new(Upstream::default());
@@ -599,4 +637,146 @@ async fn a_chatgpt_sign_in_with_a_device_code_writes_the_login() {
         (saved["account_id"].as_str(), saved["access_token"].as_str()),
         (Some("acc-d"), Some("codex-token"))
     );
+}
+
+#[tokio::test]
+async fn codex_signs_in_to_the_login_it_is_switched_to_and_keeps_one_it_had_from_elsewhere() {
+    let dir = tempfile::tempdir().unwrap();
+    codex_login(dir.path(), "a", LATER);
+    codex_login(dir.path(), "b", LATER);
+    login(dir.path(), "c", "token-c", &json!({}));
+    let auth = dir.path().join("codex/auth.json");
+    let elsewhere = codex_auth("acc-x", "t-x", "r-x");
+    write(&auth, &elsewhere);
+    let o = owner(dir).await;
+    let codex_active = |list: &Value| -> Vec<String> {
+        list["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["codex_active"] == true)
+            .map(|f| f["email"].as_str().unwrap().to_string())
+            .collect()
+    };
+
+    let (status, used) = o
+        .manage(
+            reqwest::Method::POST,
+            "/codex/use",
+            Some(json!({"account": "A@example.com"})),
+        )
+        .await;
+    assert_eq!(
+        (status, used["email"].as_str()),
+        (200, Some("a@example.com"))
+    );
+    let file = read(&auth);
+    assert_eq!(file["auth_mode"], "chatgpt");
+    assert_eq!(file["OPENAI_API_KEY"], Value::Null);
+    assert_eq!(
+        file["tokens"],
+        json!({"id_token": "id-a", "access_token": "t-a", "refresh_token": "r-a", "account_id": "acc-a"})
+    );
+    assert!(
+        file["last_refresh"]
+            .as_str()
+            .unwrap()
+            .parse::<jiff::Timestamp>()
+            .is_ok()
+    );
+    let kept = o.dir.path().join("codex/auth.json.before-broadcom-acc-x");
+    assert_eq!(std::fs::read_to_string(&kept).unwrap(), elsewhere);
+    let (_, list) = o.manage(reqwest::Method::GET, "/credentials", None).await;
+    assert_eq!(codex_active(&list), ["a@example.com"]);
+
+    let (status, _) = o
+        .manage(
+            reqwest::Method::POST,
+            "/codex/use",
+            Some(json!({"account": "codex-b.json"})),
+        )
+        .await;
+    assert_eq!(status, 200);
+    assert_eq!(read(&auth)["tokens"]["account_id"], "acc-b");
+    let (_, list) = o.manage(reqwest::Method::GET, "/credentials", None).await;
+    assert_eq!(codex_active(&list), ["b@example.com"]);
+    let backups = std::fs::read_dir(o.dir.path().join("codex"))
+        .unwrap()
+        .filter(|e| {
+            e.as_ref()
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .contains("before-broadcom")
+        })
+        .count();
+    assert_eq!(backups, 1);
+
+    for (account, refused) in [("c@example.com", 409), ("z@example.com", 404)] {
+        let (status, body) = o
+            .manage(
+                reqwest::Method::POST,
+                "/codex/use",
+                Some(json!({"account": account})),
+            )
+            .await;
+        assert_eq!(status, refused, "{account}: {body}");
+    }
+    assert_eq!(read(&auth)["tokens"]["account_id"], "acc-b");
+    assert!(o.up.refreshes.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_refresh_reaches_codex_only_from_the_login_it_runs_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = codex_login(dir.path(), "a", LATER);
+    let b = codex_login(dir.path(), "b", LATER);
+    let o = owner(dir).await;
+    o.manage(
+        reqwest::Method::POST,
+        "/codex/use",
+        Some(json!({"account": "a@example.com"})),
+    )
+    .await;
+    let auth = o.dir.path().join("codex/auth.json");
+
+    oauth::refresh_if(&o.app, &a, |_| true).await.unwrap();
+    let tokens = read(&auth)["tokens"].clone();
+    assert_eq!(
+        (
+            tokens["access_token"].as_str(),
+            tokens["refresh_token"].as_str()
+        ),
+        (Some("codex-fresh-1"), Some("codex-r-1"))
+    );
+
+    oauth::refresh_if(&o.app, &b, |_| true).await.unwrap();
+    assert_eq!(read(&auth)["tokens"], tokens);
+    assert_eq!(read(&b)["access_token"], "codex-fresh-2");
+}
+
+#[tokio::test]
+async fn a_token_codex_refreshed_itself_is_taken_before_the_proxy_refreshes() {
+    let dir = tempfile::tempdir().unwrap();
+    let now = files::now_ms();
+    let a = codex_login(dir.path(), "a", now + 3_600_000);
+    let auth = dir.path().join("codex/auth.json");
+    let codex_own = jwt(now + 10 * 24 * 3_600_000);
+    write(&auth, &codex_auth("acc-a", &codex_own, "r-codex"));
+    let o = owner(dir).await;
+
+    oauth::refresh_due(&o.app).await;
+    assert!(o.up.refreshes.lock().unwrap().is_empty());
+    let saved = read(&a);
+    assert_eq!(
+        (
+            saved["access_token"].as_str(),
+            saved["refresh_token"].as_str()
+        ),
+        (Some(codex_own.as_str()), Some("r-codex"))
+    );
+
+    oauth::refresh_if(&o.app, &a, |_| true).await.unwrap();
+    assert_eq!(*o.up.refreshes.lock().unwrap(), ["r-codex"]);
+    assert_eq!(read(&auth)["tokens"]["refresh_token"], "codex-r-1");
 }

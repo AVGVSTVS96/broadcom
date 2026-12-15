@@ -9,14 +9,15 @@ port=${BROADCOM_PORT:-4840}
 
 case ${1:-} in
 "") ;;
-connect)
-  shift
-  exec "$root/bin/broadcom-proxy" connect "$@"
+connect | codex)
+  exec "$root/bin/broadcom-proxy" "$@"
   ;;
 -h | --help)
   cat <<'EOF'
 usage: broadcom                sign in a first Claude account if there's none, then run the pool, usage service and dashboard
        broadcom connect <url>  point Claude Code on this machine at the pool at <url>, with the key in BROADCOM_KEY or asked for
+       broadcom codex [account]
+                               list the ChatGPT logins, or sign Codex in to one (an email or file name)
 EOF
   exit 0
   ;;

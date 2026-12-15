@@ -31,6 +31,8 @@ pub struct Config {
     pub agent_sdk_factor: f64,
     /// Run with a line about each held reset spent or refused, as `sh -c '<command> "$1"'`.
     pub reset_command: Option<String>,
+    /// Codex's sign-in, which `codex/use` writes a ChatGPT login into. See `codex_auth_file`.
+    pub codex_auth_file: Option<PathBuf>,
 }
 
 impl Default for Config {
@@ -47,6 +49,7 @@ impl Default for Config {
             policy: Policy::default(),
             agent_sdk_factor: 1.7,
             reset_command: None,
+            codex_auth_file: None,
         }
     }
 }
@@ -81,7 +84,10 @@ impl Config {
         ] {
             *p = expand_home(p);
         }
-        if let Some(p) = &mut config.accounts_file {
+        for p in [&mut config.accounts_file, &mut config.codex_auth_file]
+            .into_iter()
+            .flatten()
+        {
             *p = expand_home(p);
         }
         for key in &mut config.api_keys {
@@ -94,6 +100,15 @@ impl Config {
             }
         }
         Ok((config, revision(text.as_bytes())))
+    }
+
+    /// Codex's `auth.json`: `codexAuthFile`, else in `$CODEX_HOME`, else in `~/.codex`, as Codex finds it.
+    pub fn codex_auth_file(&self) -> PathBuf {
+        self.codex_auth_file.clone().unwrap_or_else(|| {
+            std::env::var_os("CODEX_HOME")
+                .map_or_else(|| expand_home(Path::new("~/.codex")), PathBuf::from)
+                .join("auth.json")
+        })
     }
 
     /// Saves a new policy into the file at `path`, keeping everything else as written, and
