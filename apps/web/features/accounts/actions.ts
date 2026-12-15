@@ -74,6 +74,15 @@ export const renewCredential = async (name: string) =>
     ),
   );
 
+export const switchCodex = async (name: string) =>
+  await changed(
+    run((proxy) =>
+      named(name).pipe(
+        Effect.flatMap((at) => proxy.send("POST", "/codex/use", { account: at }, Done)),
+      ),
+    ),
+  );
+
 export interface SignInLink {
   readonly state: string;
   readonly url: string;

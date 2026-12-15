@@ -225,6 +225,13 @@ describe("accountRows", () => {
 
     expect(login.error).toBe("Invalid bearer token");
   });
+
+  test("only the ChatGPT login the proxy says Codex runs on is in Codex", () => {
+    expect(
+      loginOf(credential("gpt@example.com", { codex_active: true, provider: "codex" })).codexActive,
+    ).toBe(true);
+    expect(loginOf(credential("gpt@example.com", { provider: "codex" })).codexActive).toBe(false);
+  });
 });
 
 describe("credit", () => {
