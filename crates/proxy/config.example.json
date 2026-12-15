@@ -12,5 +12,6 @@
   ],
   "policy": { "sessionCutoff": 90, "weeklyCutoff": 98, "agentsPerAccount": 100 },
   "agentSdkFactor": 1.7,
-  "resetCommand": "logger -t broadcom-proxy"
+  "resetCommand": "logger -t broadcom-proxy",
+  "codexAuthFile": "~/.codex/auth.json"
 }

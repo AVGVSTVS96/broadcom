@@ -56,6 +56,10 @@ Or `broadcom connect <url>` where it's installed. It asks for one of the pool's 
 
 The pool alone is also on crates.io: `cargo install broadcom-proxy`. [Its README](crates/proxy) covers config and running it as a service.
 
+## Switch Codex accounts
+
+ChatGPT accounts signed in on the Accounts page don't join the pool, but Codex can use any one of them: pick "Use for Codex" in its menu, or run `broadcom codex <email>` (`broadcom codex` lists them). New Codex sessions sign in as it, and the pool keeps its sign-in fresh ([how](crates/proxy#switch-codex-accounts)).
+
 ## Develop
 
 | Folder                         | What it is                                                                                              |
