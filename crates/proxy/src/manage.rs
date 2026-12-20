@@ -17,6 +17,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::{
+    accounts::Account,
     app::App,
     config::Config,
     files,
@@ -190,19 +191,34 @@ pub fn snapshot(app: &App, policy: Policy, revision: &str) -> (Vec<Value>, Value
         .collect();
     let state = app.state();
     let factor = app.config.agent_sdk_factor;
-    let (enabled, disabled): (Vec<_>, Vec<_>) =
-        state.accounts.iter().partition(|a| !a.login.disabled());
+    let (enabled, unavailable): (Vec<_>, Vec<_>) =
+        state.accounts.iter().partition(|a| a.available(now));
     let views = state.views(&enabled, now, factor);
-    let mut ranked: Vec<(&crate::accounts::Account, Row, Reading)> =
-        pool::rank(&views, &policy, now, 1.0)
-            .into_iter()
-            .map(|r| (enabled[r.index], r.clone(), views[r.index].reading))
-            .collect();
-    for a in &disabled {
+    let mut ranked: Vec<(&Account, Row, Reading)> = pool::rank(&views, &policy, now, 1.0)
+        .into_iter()
+        .map(|r| (enabled[r.index], r.clone(), views[r.index].reading))
+        .collect();
+    for a in &unavailable {
         let views = state.views(&[a], now, factor);
         let row = pool::rank(&views, &policy, now, 1.0).remove(0);
         ranked.push((a, row, views[0].reading));
     }
+
+    let first = ranked
+        .first()
+        .filter(|(a, row, _)| a.available(now) && row.open);
+    let next = first.map(|(a, _, _)| a.id());
+    let decision = if let Some((a, _, _)) = first {
+        format!("New work goes to {}", a.label())
+    } else if state.enabled_keys().any(|k| k.free && k.cool_until <= now) {
+        "New work uses free credit".into()
+    } else if enabled.iter().any(|a| !a.needs_reauth && a.extra_usage)
+        || state.enabled_keys().any(|k| !k.free && k.cool_until <= now)
+    {
+        "New work uses paid extra usage".into()
+    } else {
+        "No account can take new work".into()
+    };
 
     let accounts: Vec<Value> = ranked
         .iter()
@@ -225,8 +241,8 @@ pub fn snapshot(app: &App, policy: Policy, revision: &str) -> (Vec<Value>, Value
                 "since": a.plan.as_ref().and_then(|p| p.since),
                 "signInUntil": a.login.sign_in_until(),
                 "rank": rank + 1,
-                "standing": standing(a.login.disabled(), row, rank),
-                "reasons": reasons(a.login.disabled(), row, &policy),
+                "standing": standing(a, row, rank, now),
+                "reasons": reasons(a, row, &policy, now),
                 "fiveHour": window(reading.five_hour, FIVE_HOURS, policy.session_cutoff),
                 "week": window(reading.week, WEEK, policy.weekly_cutoff),
                 "working": row.working,
@@ -243,20 +259,9 @@ pub fn snapshot(app: &App, policy: Policy, revision: &str) -> (Vec<Value>, Value
         })
         .collect();
 
-    let first = ranked.first().filter(|(a, _, _)| !a.login.disabled());
-    let decision = match first {
-        Some((a, row, _)) if row.usable => format!("New sessions go to {}.", a.label()),
-        Some((a, row, _)) if row.open => {
-            format!(
-                "Every account is past a cutoff; new sessions go to {}, which has the most room left.",
-                a.label()
-            )
-        }
-        _ => "No Claude account can take a new session.".into(),
-    };
     let pool = json!({
         "decision": decision,
-        "next": first.filter(|(_, row, _)| row.usable).map(|(a, _, _)| a.id()),
+        "next": next,
         "notes": [],
         "order": ranked.iter().map(|(a, _, _)| a.id()).collect::<Vec<_>>(),
         "policy": policy,
@@ -290,23 +295,27 @@ fn plan_name(tier: Option<&str>) -> String {
     }
 }
 
-fn standing(disabled: bool, row: &Row, rank: usize) -> &'static str {
+fn standing(a: &Account, row: &Row, rank: usize, now: i64) -> &'static str {
     match () {
-        () if row.needs_reauth || disabled => "signed-out",
-        () if rank == 0 && row.usable => "next",
+        () if row.needs_reauth || a.login.disabled() => "signed-out",
+        () if a.cool_until > now && row.open => "cooling",
+        () if rank == 0 && row.open => "next",
         () if row.usable && row.comfortable => "open",
         () if row.usable || row.open => "tight",
         () => "limited",
     }
 }
 
-fn reasons(disabled: bool, row: &Row, policy: &Policy) -> Vec<String> {
+fn reasons(a: &Account, row: &Row, policy: &Policy, now: i64) -> Vec<String> {
     let number = |v: f64| Value::from(v).to_string();
     if row.needs_reauth {
         return vec!["Signed out: sign in again.".into()];
     }
-    if disabled {
+    if a.login.disabled() {
         return vec!["Turned off.".into()];
+    }
+    if a.cool_until > now && row.open {
+        return vec![format!("Cooling down until {}.", files::when(a.cool_until))];
     }
     if !row.usable {
         return vec![if row.five >= policy.session_cutoff {

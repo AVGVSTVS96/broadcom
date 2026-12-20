@@ -140,9 +140,9 @@ export const Policy = ({ pool, name }: { pool: Pool; name: (id: string | null) =
       </form>
       {previewed ? (
         <p className="mt-4 rounded-2xl bg-muted px-4 py-3 text-sm">
-          {preview.pool.next === pool.next
-            ? `The next session still goes to ${name(pool.next)}.`
-            : `The next session would go to ${name(preview.pool.next)} instead of ${name(pool.next)}.`}
+          {preview.pool.next === null
+            ? preview.pool.decision
+            : `New work ${preview.pool.next === pool.next ? "still goes" : "would go"} to ${name(preview.pool.next)}`}
         </p>
       ) : null}
     </Section>

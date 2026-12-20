@@ -495,7 +495,10 @@ export const PaceSection = ({ plans, now }: { plans: readonly Plan[]; now: numbe
                         <At
                           x={end[0]}
                           y={end[1]}
-                          className="translate-x-3 rounded-full border bg-card px-2 py-0.5 text-xs whitespace-nowrap"
+                          className={cn(
+                            "w-max max-w-[calc(50%-0.75rem)] truncate rounded-full border bg-card px-2 py-0.5 text-xs",
+                            end[0] > 50 ? "-ml-3 -translate-x-full" : "translate-x-3",
+                          )}
                           {...(size.height === 0
                             ? {}
                             : { style: { top: `${pillTops.get(plan.id) ?? 0}px` } })}

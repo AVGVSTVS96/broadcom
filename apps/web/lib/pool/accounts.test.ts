@@ -117,6 +117,20 @@ describe("accountRows", () => {
     expect(rows.map((row) => row.state.is)).toEqual(["disabled", "sign-in"]);
   });
 
+  test("a live cooldown starts and ends without reloading sign-ins", () => {
+    const rows = accountRows({
+      accounts: {
+        a: account("a", "A", { standing: "cooling" }),
+        b: account("b", "B", { standing: "next" }),
+      },
+      credits: [],
+      logins: [loginOf(credential("A")), loginOf(credential("B", { unavailable: true }))],
+      order: ["b", "a"],
+    });
+
+    expect(rows.map((row) => row.state.is)).toEqual(["next", "cooling"]);
+  });
+
   test("a limited plan is back when its spent window resets", () => {
     const rows = accountRows({
       accounts: {
@@ -186,6 +200,7 @@ describe("accountRows", () => {
     });
 
     expect(rows.map((row) => row.name)).toEqual(["b", "a", "a API", "gpt"]);
+    expect(rows.at(-1)?.state.is).toBe("signed-in");
   });
 
   test("a failed sign-in carries the proxy's message", () => {

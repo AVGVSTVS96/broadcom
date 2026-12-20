@@ -49,10 +49,10 @@ export const Pools = ({
   now: number;
 }) => {
   const { when } = useTime();
-  const { credit, firstBack, open, session, sessionReset, subscriptions, weeklyResets } = summary;
+  const { credit, firstBack, session, sessionReset, weeklyResets } = summary;
 
   const held =
-    weeklyResets === 0 ? "" : `${weeklyResets} ${weeklyResets === 1 ? "reset" : "resets"} held · `;
+    weeklyResets === 0 ? "" : `${weeklyResets} ${weeklyResets === 1 ? "reset" : "resets"} held`;
 
   return (
     <div className="grid divide-y border-y sm:grid-cols-[1fr_1fr_1.1fr] sm:divide-x sm:divide-y-0 wide:grid-cols-3">
@@ -63,10 +63,10 @@ export const Pools = ({
         totals={summary.week}
       >
         {firstBack === undefined ? (
-          `${held}All ${subscriptions.length} plans have room`
+          held
         ) : (
           <>
-            {held}
+            {held === "" ? null : `${held} · `}
             {firstBack.name} back{" "}
             <span className="whitespace-nowrap">
               {when(firstBack.account.week.resetsAt ?? 0, now)}
@@ -75,9 +75,7 @@ export const Pools = ({
         )}
       </Column>
       <Column label="Session" value={percentOf(session)} unit={unitOf(session)} totals={session}>
-        {sessionReset === undefined ? (
-          `${open.length} of ${subscriptions.length} plans open`
-        ) : (
+        {sessionReset === undefined ? null : (
           <>
             Next reset in <span className="whitespace-nowrap">{duration(sessionReset - now)}</span>
           </>
@@ -91,7 +89,7 @@ export const Pools = ({
       >
         {creditProblem ??
           (credit.endsAt === null ? (
-            "No API keys"
+            "No free credit recorded"
           ) : (
             <>
               {credit.empty} of {credit.parts.length} keys empty,{" "}

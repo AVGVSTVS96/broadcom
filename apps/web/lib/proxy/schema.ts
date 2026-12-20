@@ -13,7 +13,14 @@ export const LimitWindow = Schema.Struct({
 
 export type LimitWindow = typeof LimitWindow.Type;
 
-export const Standing = Schema.Literals(["next", "open", "tight", "limited", "signed-out"]);
+export const Standing = Schema.Literals([
+  "next",
+  "open",
+  "tight",
+  "cooling",
+  "limited",
+  "signed-out",
+]);
 
 export type Standing = typeof Standing.Type;
 

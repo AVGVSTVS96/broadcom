@@ -253,11 +253,7 @@ impl App {
     pub fn route(&self, inbound: &Inbound, now: i64) -> Route {
         let state = self.state();
         let mut route = Route::default();
-        let available: Vec<&Account> = state
-            .accounts
-            .iter()
-            .filter(|a| !a.login.disabled() && a.cool_until <= now)
-            .collect();
+        let available: Vec<&Account> = state.accounts.iter().filter(|a| a.available(now)).collect();
         let weight = self.weight(&inbound.entrypoint);
         let views = state.views(&available, now, self.config.agent_sdk_factor);
         let rows = pool::rank(&views, &state.policy, now, weight);
@@ -285,14 +281,7 @@ impl App {
                 token: a.login.get("access_token").to_string(),
             }
         };
-        let paid_on = |k: &ApiKey| {
-            state.accounts.iter().any(|a| {
-                a.extra_usage
-                    && !a.login.disabled()
-                    && a.label().eq_ignore_ascii_case(k.account.trim())
-            })
-        };
-        let keys: Vec<&ApiKey> = state.keys.iter().filter(|k| k.free || paid_on(k)).collect();
+        let keys: Vec<_> = state.enabled_keys().collect();
         let key = |k: &&ApiKey| Target::Key {
             id: k.id.clone(),
             name: k.name.clone(),
@@ -407,6 +396,17 @@ impl State {
             eprintln!("save {}: {err}", path.display());
         }
         Some(login.clone())
+    }
+
+    pub fn enabled_keys(&self) -> impl Iterator<Item = &ApiKey> {
+        self.keys.iter().filter(|k| {
+            k.free
+                || self.accounts.iter().any(|a| {
+                    a.extra_usage
+                        && !a.login.disabled()
+                        && a.label().eq_ignore_ascii_case(k.account.trim())
+                })
+        })
     }
 
     pub fn account_mut(&mut self, id: &str) -> Option<&mut Account> {

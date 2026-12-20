@@ -11,7 +11,7 @@ export interface Login {
   readonly disabled: boolean;
   readonly signIn: boolean;
   readonly error: string | null;
-  readonly cooling: string | null;
+  readonly cooling: boolean;
 }
 
 export interface Credit {
@@ -31,6 +31,7 @@ export type Kind = "plan" | "api" | "chatgpt" | "other";
 export type State =
   | { readonly is: "next" }
   | { readonly is: "open" }
+  | { readonly is: "signed-in" }
   | {
       readonly is: "limited";
       readonly window: "week" | "session";
@@ -39,7 +40,7 @@ export type State =
   | { readonly is: "disabled" }
   | { readonly is: "sign-in" }
   | { readonly is: "error"; readonly message: string }
-  | { readonly is: "cooling"; readonly message: string }
+  | { readonly is: "cooling" }
   | { readonly is: "empty" }
   | { readonly is: "low" };
 
@@ -77,10 +78,9 @@ export const problemOf = (message: string) =>
 export const loginOf = (credential: Credential): Login => {
   const problem = problemOf(text(credential.status_message));
   const failed = credential.status === "error" && !problem.limit;
-  const reason = problem.limit ? "Anthropic's rate limit" : problem.text;
 
   return {
-    cooling: credential.unavailable === true || problem.limit ? reason : null,
+    cooling: credential.unavailable === true || problem.limit,
     disabled: credential.disabled,
     error: failed ? text(problem.text, "Sign-in failed") : null,
     login: text(credential.email, credential.label, credential.name),
@@ -125,16 +125,26 @@ const limitedOf = (account: Account): State => {
 };
 
 const stateOf = (login: Login | null, account: Account | null, credit: Credit | null): State => {
-  if (login?.disabled === true) {
-    return { is: "disabled" };
+  if (login !== null) {
+    if (login.disabled) {
+      return { is: "disabled" };
+    }
+
+    if (login.signIn) {
+      return { is: "sign-in" };
+    }
+
+    if (login.error !== null) {
+      return { is: "error", message: login.error };
+    }
+
+    if (account === null) {
+      return login.cooling ? { is: "cooling" } : { is: "signed-in" };
+    }
   }
 
-  if (login?.signIn === true || account?.standing === "signed-out") {
+  if (account?.standing === "signed-out") {
     return { is: "sign-in" };
-  }
-
-  if (login !== null && login.error !== null) {
-    return { is: "error", message: login.error };
   }
 
   if (credit !== null && credit.remaining < emptyCredit) {
@@ -145,8 +155,8 @@ const stateOf = (login: Login | null, account: Account | null, credit: Credit | 
     return limitedOf(account);
   }
 
-  if (login !== null && login.cooling !== null) {
-    return { is: "cooling", message: login.cooling };
+  if (account?.standing === "cooling") {
+    return { is: "cooling" };
   }
 
   if (credit !== null && creditTone(credit.remaining, credit.allowance) === "over") {

@@ -42,7 +42,7 @@ export const workingOn = (sessions: Readonly<Record<string, LiveSession>>) =>
   );
 
 export const hasRoom = (account: Account) =>
-  account.standing !== "limited" && account.standing !== "signed-out";
+  account.standing === "next" || account.standing === "open" || account.standing === "tight";
 
 export const left = (used: number | null) => (used === null ? null : Math.max(0, 100 - used));
 
@@ -155,7 +155,12 @@ export const poolOf = (plans: readonly Plan[]) => {
   }));
 
   const [firstBack] = subscriptions
-    .filter((plan) => !hasRoom(plan.account) && plan.account.week.resetsAt !== null)
+    .filter(
+      (plan) =>
+        plan.account.standing === "limited" &&
+        plan.account.week.used === 100 &&
+        plan.account.week.resetsAt !== null,
+    )
     .toSorted((a, b) => (a.account.week.resetsAt ?? 0) - (b.account.week.resetsAt ?? 0));
 
   const [sessionReset] = open

@@ -48,10 +48,11 @@ const dots = {
   next: "bg-brand",
   open: "bg-ok",
   "sign-in": "bg-over",
+  "signed-in": "bg-ok",
 } as const satisfies Record<State["is"], string>;
 
 const labels = {
-  cooling: "Rate limited",
+  cooling: "Cooling down",
   disabled: "Disabled",
   empty: "Used up",
   error: "Sign-in failed",
@@ -60,6 +61,7 @@ const labels = {
   next: "Takes new work",
   open: "Has room",
   "sign-in": "Needs sign-in",
+  "signed-in": "Signed in",
 } as const satisfies Record<State["is"], string>;
 
 const labelOf = (state: State) =>
@@ -349,7 +351,6 @@ export const CreditLine = ({ row, now }: { row: Row; now: number }) => {
       id={row.key}
       name={row.name}
       state={row.state}
-      note={row.account === null ? "out of the pool" : "in the pool"}
       first={
         <Cell
           label="Left"

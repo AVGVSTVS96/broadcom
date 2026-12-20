@@ -23,7 +23,7 @@ const read = async () => {
         facts: null,
         problem:
           settings.reason === "HTTP 404"
-            ? "broadcom-proxy keeps its settings in ~/.config/broadcom-proxy/config.json. Its cutoffs are on Accounts."
+            ? null
             : `The proxy config didn't load: ${settings.reason}`,
         raw: "",
         values: null,

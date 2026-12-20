@@ -223,6 +223,11 @@ impl Pool {
         }
     }
 
+    fn snapshot(&self) -> (Vec<Value>, Value) {
+        let policy = self.app.state().policy;
+        broadcom_proxy::manage::snapshot(&self.app, policy, "")
+    }
+
     fn file(&self, name: &str) -> String {
         std::fs::read_to_string(self.dir.path().join("state").join(name)).unwrap_or_default()
     }
@@ -287,6 +292,32 @@ async fn connect_checks_the_pool_takes_the_key() {
 }
 
 #[tokio::test]
+async fn dashboard_follows_new_requests_through_cooldowns() {
+    let p = pool(&[("free", "free")]).await;
+
+    let first = p.snapshot().1["next"].as_str().unwrap().to_owned();
+    let other = if first == "a" { "b" } else { "a" };
+    p.up.answer(&format!("token-{first}"), 403, "{}");
+    assert_eq!(p.send("claude-x", None).await.0, 200);
+    assert_eq!(p.snapshot().1["next"], other);
+
+    p.up.answer(&format!("token-{other}"), 403, "{}");
+    assert_eq!(p.send("claude-x", None).await.0, 200);
+    let (accounts, pool) = p.snapshot();
+    assert!(accounts.iter().all(|a| a["standing"] == "cooling"));
+    assert!(pool["next"].is_null());
+    assert_eq!(pool["decision"], "New work uses free credit");
+    assert_eq!(p.up.served().last().unwrap(), "free");
+    p.up.answer("free", 400, CREDIT_LOW);
+    assert_eq!(p.send("claude-x", None).await.0, 400);
+    assert_eq!(p.up.served(), ["free"]);
+    assert_eq!(p.snapshot().1["decision"], "No account can take new work");
+
+    p.app.state().account_mut(other).unwrap().cool_until = 0;
+    assert_eq!(p.snapshot().1["next"], other);
+}
+
+#[tokio::test]
 async fn a_free_key_needs_no_extra_usage() {
     let p = pool(&[("free", "free")]).await;
     p.plans_out();
@@ -304,6 +335,7 @@ async fn plans_go_first_and_a_paid_key_waits_for_its_accounts_extra_usage() {
     );
 
     p.plans_out();
+    assert_eq!(p.snapshot().1["decision"], "No account can take new work");
     let (status, _) = p.send("claude-x", None).await;
     assert_eq!(
         status, 429,
@@ -312,6 +344,7 @@ async fn plans_go_first_and_a_paid_key_waits_for_its_accounts_extra_usage() {
     assert_eq!(p.up.served(), Vec::<String>::new());
 
     p.extra_usage("b");
+    assert_eq!(p.snapshot().1["decision"], "New work uses paid extra usage");
     assert_eq!(p.send("claude-x", None).await.0, 200);
     assert_eq!(
         p.up.served(),

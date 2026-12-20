@@ -155,10 +155,30 @@ export const Settings = ({
   const [pending, startTransition] = useTransition();
   const policy = useLive((live) => live.pool?.policy ?? null);
 
+  const routing =
+    policy === null ? null : (
+      <Row label="Cutoffs and sessions per account">
+        <Link
+          href="/accounts#routing"
+          className="shrink-0 text-sm text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
+        >
+          {policy.sessionCutoff}% · {policy.weeklyCutoff}% · {policy.agentsPerAccount} on Accounts →
+        </Link>
+      </Row>
+    );
+
   if (values === null || facts === null) {
     return (
       <div className="space-y-6">
         <Problems problems={[problem, plansProblem].filter((one) => one !== null)} />
+        {problem === null ? (
+          <Section title="Routing">
+            <div className="-mt-4 divide-y">
+              {routing}
+              <Fact label="Config" value="~/.config/broadcom-proxy/config.json" />
+            </div>
+          </Section>
+        ) : null}
         {plans.length === 0 ? null : (
           <Section title="Usage">
             <div className="-mt-4 divide-y">
@@ -220,17 +240,7 @@ export const Settings = ({
                 />
               </Row>
             ))}
-            {group.name === "Routing" && policy !== null ? (
-              <Row label="Cutoffs and sessions per account">
-                <Link
-                  href="/accounts#routing"
-                  className="shrink-0 text-sm text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
-                >
-                  {policy.sessionCutoff}% · {policy.weeklyCutoff}% · {policy.agentsPerAccount} on
-                  Accounts →
-                </Link>
-              </Row>
-            ) : null}
+            {group.name === "Routing" ? routing : null}
             {group.name === "Usage"
               ? plans.map((plan) => <PlanRow key={plan.name} plan={plan} />)
               : null}

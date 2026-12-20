@@ -142,6 +142,10 @@ impl Account {
         }
     }
 
+    pub fn available(&self, now: i64) -> bool {
+        !self.login.disabled() && self.cool_until <= now
+    }
+
     /// The account's id: its Claude account UUID, or its file name before the profile is read.
     pub fn id(&self) -> String {
         match self.login.get("account_uuid") {

@@ -52,11 +52,13 @@ export const Overview = ({
                 New work goes to <span className="text-brand">{next.name}</span>
               </>
             )}
-            <span className="block text-muted-foreground lg:inline">
-              <span className="max-lg:hidden"> · </span>
-              {summary.open.length} of {summary.subscriptions.length} plans{" "}
-              {summary.open.length === 1 ? "has" : "have"} room
-            </span>
+            {summary.subscriptions.length === 0 ? null : (
+              <span className="block text-muted-foreground lg:inline">
+                <span className="max-lg:hidden"> · </span>
+                {summary.open.length} of {plural(summary.subscriptions.length, "plan")}{" "}
+                {summary.open.length === 1 ? "has" : "have"} room
+              </span>
+            )}
           </h1>
           <p className="text-muted-foreground">
             {plural(total, "session")} working

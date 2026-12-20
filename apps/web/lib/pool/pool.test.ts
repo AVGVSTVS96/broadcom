@@ -254,6 +254,20 @@ describe("session pool", () => {
     expect(session.parts).toHaveLength(1);
   });
 
+  test("a cooling plan waits for the cooldown, not the weekly reset", () => {
+    const plans = plansOf(
+      { a: { ...reading("a", 8), standing: "cooling", week: window(20) } },
+      [],
+      {},
+      resetsAt,
+    );
+
+    const summary = poolOf(plans);
+
+    expect(summary.open).toHaveLength(0);
+    expect(summary.firstBack).toBeUndefined();
+  });
+
   test("a locked plan counts as nothing left", () => {
     const plans = plansOf(
       { a: reading("a", 8), b: { ...reading("b", 100), standing: "limited" } },

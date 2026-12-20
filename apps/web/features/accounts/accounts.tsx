@@ -35,7 +35,11 @@ const headline = (logins: readonly Row[]) => {
   const [first] = stuck;
 
   if (first === undefined) {
-    return `All ${plural(logins.length, "sign-in")} work`;
+    if (logins.length === 0) {
+      return "No accounts yet";
+    }
+
+    return logins.length === 1 ? "1 sign-in works" : `All ${logins.length} sign-ins work`;
   }
 
   return stuck.length === 1 ? first : `${stuck.length} of ${logins.length} sign-ins need you`;
@@ -65,6 +69,10 @@ const firstSignOut = (logins: readonly Row[], now: number, { when }: Time) => {
 };
 
 const plansTitle = (plans: readonly Row[], now: number, { when }: Time) => {
+  if (plans.length === 0) {
+    return "Accounts";
+  }
+
   const first = backFirst(plans);
 
   if (first !== undefined) {
@@ -75,7 +83,7 @@ const plansTitle = (plans: readonly Row[], now: number, { when }: Time) => {
 
   return open === plans.length
     ? "Every plan has room"
-    : `${open} of ${plural(plans.length, "plan")} have room`;
+    : `${open} of ${plural(plans.length, "plan")} ${open === 1 ? "has" : "have"} room`;
 };
 
 const creditTitle = (keys: readonly Row[]) => {
@@ -123,12 +131,12 @@ export const Accounts = ({
 
   useRefreshOnNewAccounts(Object.keys(accounts).toSorted().join(" "));
 
-  const plans = rows.filter((row) => row.credit === null);
+  const signIns = rows.filter((row) => row.credit === null);
+  const plans = signIns.filter((row) => row.kind === "plan");
   const keys = rows.filter((row) => row.credit !== null);
   const ending = firstSignOut(plans, now, time);
 
-  const next =
-    plans.find((row) => row.state.is === "next") ?? plans.find((row) => row.state.is === "open");
+  const next = plans.find((row) => row.account !== null && row.account.id === pool?.next);
 
   const name = (id: string | null) =>
     rows.find((row) => row.account?.id === id)?.name ?? "no account";
@@ -137,11 +145,11 @@ export const Accounts = ({
     <div className="space-y-6">
       <header className="space-y-2">
         <h1 className="text-3xl font-medium tracking-tight text-balance sm:text-4xl">
-          {headline(plans)}
+          {headline(signIns)}
         </h1>
         <p className="text-muted-foreground">
           {next === undefined ? (
-            "No plan takes new work"
+            (pool?.decision ?? "No plan takes new work")
           ) : (
             <>
               <span className="text-brand">{next.name}</span> takes new work
@@ -179,7 +187,7 @@ export const Accounts = ({
         }
       >
         <div className="-mb-4 divide-y border-t">
-          {plans.map((row) => (
+          {signIns.map((row) => (
             <PlanLine key={row.key} row={row} now={now} />
           ))}
         </div>
@@ -188,7 +196,6 @@ export const Accounts = ({
       {keys.length === 0 ? null : (
         <Section
           title={creditTitle(keys)}
-          detail="Free API credit grants, at no cost. The pool spends them only after the plans."
           actions={
             <a
               href="https://platform.claude.com/settings/billing"
