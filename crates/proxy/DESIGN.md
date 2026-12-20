@@ -1,6 +1,6 @@
 # broadcom-proxy
 
-A Claude account pool. Agents send Claude API requests to one address; the proxy picks the account with the most room, forwards the request untouched apart from the credential, and records what happened. A dashboard ([BROADCOM](../../apps/web)) and a usage service ([broadcom-usage](../usage)), both in this repo, can read what it records.
+A Claude account pool. Agents send Claude API requests to one address; the proxy picks an account, forwards the request body unchanged, and records what happened. A dashboard ([BROADCOM](../../apps/web)) and a usage service ([broadcom-usage](../usage)), both in this repo, can read what it records.
 
 ```
 agents ──/v1──▶ broadcom-proxy ──▶ api.anthropic.com
@@ -14,9 +14,9 @@ agents ──/v1──▶ broadcom-proxy ──▶ api.anthropic.com
         BROADCOM (Next.js) and the usage service read it
 ```
 
-## What it does, and nothing else
+## Responsibilities
 
-1. **Forward** `POST /v1/messages`, `POST /v1/messages/count_tokens`, `GET /v1/models`. Answer `HEAD|GET /api/hello` and `/healthz` with 200.
+1. **Forward** `POST /v1/messages`, `POST /v1/messages/count_tokens`, `GET /v1/models` and `GET /v1/models/{model}`. Answer `HEAD|GET /api/hello` and `/healthz` with 200.
 2. **Pick an account** per request, cheapest first: plans ranked by room, the session's own account first until it should move; then free-credit API keys; then paid extra usage last, only where it's turned on.
 3. **Keep accounts signed in**: refresh OAuth tokens before they expire, sign new ones in (Claude code-paste, ChatGPT device code).
 4. **Measure limits**: read them from every response's headers, and sample each account's usage, extra-usage setting, plan and held resets.
@@ -24,24 +24,17 @@ agents ──/v1──▶ broadcom-proxy ──▶ api.anthropic.com
 6. **Record**: one receipt per upstream attempt, one reading when a limit moves, one seat when a session lands on or leaves an account.
 7. **Serve** accounts, pool, sign-in and policy over HTTP, with a live stream.
 
-Usage collection (transcripts, other machines, GitHub artifacts, pricing, the usage views, live sessions) is not the proxy's job. It lives in the usage service, which reads the receipts.
+## Forwarding
 
-## The wire: honest passthrough
+The proxy preserves the request body, including the system prompt, tools and session metadata. It removes the client's credentials before forwarding.
 
-The pool is built for clients that are real Claude Code (the CLI or the Agent SDK). The proxy forwards what the client sent and changes only what routing requires:
-
-- **OAuth account**: `Authorization` becomes the account's bearer token; the client's own `Authorization` and `X-Api-Key` never leave. Body bytes untouched.
-- **API key**: `x-api-key` set to the key, `Authorization` dropped, and the OAuth-only betas (`oauth-*`, `claude-code-*`) dropped. Body bytes untouched.
-- **Responses** stream back byte for byte (decompressed), with upstream headers minus hop-by-hop ones and `set-cookie`, so `anthropic-ratelimit-unified-*` and `request-id` reach the client.
-- The proxy's own calls (sampler, token refresh, reset claims, sign-in) say `User-Agent: broadcom-proxy/<version>`. Anthropic's usage and profile endpoints answer it the same as Claude Code's own client (checked against real accounts). The token endpoint was only probed with an invalid grant, which it refused the same way for both; a real refresh, reset claim or sign-in hasn't run against Anthropic yet, only against the stand-ins in `tests/owner.rs`.
-
-It doesn't disguise clients. CLIProxyAPI rewrites non-Claude-Code clients to look like Claude Code on a Mac: it renames tools, replaces the system prompt, rewrites `metadata.user_id`, forges the billing-header signature and spoofs the TLS handshake. Our clients are Claude Code, so none of that is needed, and it's ~3k lines this proxy doesn't carry.
-
-One consequence, seen with real accounts: Anthropic answers an OAuth request without Claude Code's system prompt with `429 rate_limit_error "Error"`, no limit headers. That's what Claude Code's own startup quota probe (`max_tokens: 1`, "quota") gets, through the proxy and direct alike, and what a plain non-Claude-Code request on a plan account gets. The proxy passes it back as the request's own.
+- With a Claude login, it sets `Authorization` to the account's bearer token.
+- With an API key, it sets `x-api-key` and removes OAuth-only betas (`oauth-*`, `claude-code-*`).
+- Responses stream back with the upstream request ID and rate limit headers. The proxy drops hop-by-hop headers and `set-cookie`.
 
 ## Routing
 
-Same decisions as the Go fork's pool, carried over deliberately (`src/pool.rs`, pure functions, table tests from the Go fork's `pool_test.go` and `pool_resets_test.go`):
+[pool.rs](src/pool.rs) ranks accounts and decides when to move a session. [app.rs](src/app.rs) builds the list of credentials to try.
 
 - **Rank plans** (`pool::rank`): usable (5-hour < session cutoff, week < weekly cutoff, signed in) first; among usable, holders of a reset first, then comfortable room per agent, then known, then urgency to use the week before it resets, then room. Unusable: open ones by five-hour use, then soonest free. Agent SDK and `claude -p` sessions weigh `agentSdkFactor` (1.7) on the five-hour room.
 - **Session affinity**: key is `X-Claude-Code-Session-Id`, else `metadata.user_id.session_id` (UUIDs only). The seat is the binding: a session stays on its account while seen in the last 24 h, until `pool::move_away` says it's over a cutoff (any usable account takes it) or near one with a calm account free. A seated account that's cooling or turned off sends the session to the next ranked one.
@@ -89,9 +82,10 @@ JSON over HTTP under `/v8/management`, bearer management key. Shapes match BROAD
 
 - `GET  /deck/events`: SSE. `snapshot` of live state on connect, `patch` with changed keys (`a:<account>`, `pool`; null = removed), a heartbeat every 20 s. `s:` and `app:` keys belong to the usage service.
 - `GET  /deck/accounts`: last week of limit readings and last day of session moves (`label` null: session names live in the usage service).
+- `GET /deck/files/{name}` serves receipts, readings, session moves and credit grants. The usage service uses `Range` to resume reads.
 - `POST /deck/accounts/policy`: preview, or save when `revision` (the config file's hash) still matches.
 - `GET  /credentials` → `{files: [{auth_index, name, provider, disabled, status, email?, requires_sign_in?, unavailable?, status_message?}]}`, OAuth logins only (`name` is the file name). `PATCH /credentials/status {name, disabled}`, `DELETE /credentials {names}`, `POST /credentials/refresh {name}`, each answering `{}`.
-- `GET /oauth/auth-url?provider=claude|codex[&name=<file>]` → `{state, url, flow, user_code?}`; `GET /oauth/status?state=` → `{status: "wait"|"ok"|"error", error?}`; `POST /oauth/callback {provider, code, state}` (or `{provider, redirect_url}`) for Claude; `DELETE /oauth/session?state=`. Both flows work from any device: Claude's hosted page shows a code to paste, ChatGPT's device page takes a code. A new login joins the pool and the stream the moment it's saved; signing in an existing account again (or the login `name` points at) replaces its tokens in its own file.
+- `GET /oauth/auth-url?provider=claude|codex[&name=<file>]` → `{state, url, flow, user_code?}`; `GET /oauth/status?state=` → `{status: "wait"|"ok"|"error", error?}`; `POST /oauth/callback {provider, code, state}` (or `{provider, redirect_url}`) for Claude; `DELETE /oauth/session?state=`. Both flows work from any device: Claude's hosted page shows a code to paste, ChatGPT's device page takes a code. Claude logins enter the routing pool. Both providers support token refresh.
 - `POST /pool/resets/{account}/spend`.
 
 Anything that writes credentials, refreshes or spends is refused (409) unless the proxy is the account owner.
@@ -107,10 +101,10 @@ The credentials directory is rescanned every minute and whenever a token is refu
 ## Running
 
 - systemd socket activation (the socket unit holds the port across restarts), graceful drain on SIGTERM: live dashboard streams end, requests in flight get up to 10 minutes to finish, new connections queue on the socket. Without a passed socket it binds `listen`.
-- One binary, tokio + axum + reqwest on rustls. No TLS fingerprint games.
+- One binary using Tokio, Axum and reqwest.
 - Logs: one line per upstream attempt to the journal (credential, model, entrypoint, the 5h/7d utilization Anthropic reported, Anthropic's error message on failure); no request dumps.
 
 ## Moving off the Go fork
 
 1. **Shadow**: a spare loopback port, `accountOwner: false`, the fork's credential files read-only, so real Claude Code requests can be compared on every account and key.
-2. **Switch**: stop the Go fork, start this on the same socket with `accountOwner: true`, the same credential files and state directory. Rollback: start the Go fork again on the same files.
+2. **Switch**: stop the Go fork, start this on the same socket with `accountOwner: true`, the same credential files and state directory. To roll back, stop the Rust proxy before restarting the Go fork on the same files.

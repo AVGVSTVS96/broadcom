@@ -1,77 +1,95 @@
 # BROADCOM
 
-A Claude account pool and its dashboard: where new work goes, what every plan and free API credit has left, how fast it's being spent, and by whom.
+A self-hosted Claude account pool and live dashboard for coding agents.
+
+The pool keeps each session on its account while there's room. It weighs five-hour limits, weekly resets and active sessions when placing new work. Plans come first, then free credit, then paid extra usage where you've enabled it.
+
+The dashboard shows which agents are working, forecasts when plans will run out and tracks token usage across Claude Code, Codex, Pi, Grok and Muse.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/overview-dark.png">
-  <img alt="Overview: which account takes new work, what every plan and free credit has left, and each account's pace" src="docs/screenshots/overview-light.png">
+  <img alt="Overview showing the next account, remaining capacity and a year of token usage" src="docs/screenshots/overview-light.png">
 </picture>
 
 <table>
   <tr>
     <td width="50%"><picture>
         <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/limits-dark.png">
-        <img alt="Limits: a spiral of one account's weeks, when it ran out and when it comes back" src="docs/screenshots/limits-light.png">
+        <img alt="Weekly limits, past resets and projected usage" src="docs/screenshots/limits-light.png">
       </picture></td>
     <td width="50%"><picture>
-        <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/accounts-dark.png">
-        <img alt="Accounts: every sign-in, its weekly limit and when it expires" src="docs/screenshots/accounts-light.png">
+        <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/live-dark.png">
+        <img alt="Working, idle and waiting sessions by account" src="docs/screenshots/live-light.png">
       </picture></td>
   </tr>
   <tr>
     <td align="center">Limits</td>
+    <td align="center">Live</td>
+  </tr>
+  <tr>
+    <td width="50%"><picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/usage-dark.png">
+        <img alt="Token usage by agent over 30 days" src="docs/screenshots/usage-light.png">
+      </picture></td>
+    <td width="50%"><picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/accounts-dark.png">
+        <img alt="Sign-ins, plan limits and free credit balances" src="docs/screenshots/accounts-light.png">
+      </picture></td>
+  </tr>
+  <tr>
+    <td align="center">Usage</td>
     <td align="center">Accounts</td>
   </tr>
 </table>
 
 ## Run a pool
 
-On the machine that holds your Claude logins, macOS or Linux:
+Install on the Mac or Linux machine that holds your Claude logins.
 
 ```sh
 curl -fsSL https://github.com/AVGVSTVS96/broadcom/releases/latest/download/install.sh | sh
 ```
 
-It installs the pool, the usage service and the dashboard in `~/.local/share/broadcom`, asks you to sign in a Claude account, and starts all three. The dashboard is at http://127.0.0.1:4840, and its Accounts page adds more accounts. `broadcom` starts them again later.
+Sign in to Claude when prompted. The installer starts the pool, the usage service and the [dashboard](http://127.0.0.1:4840). Add more accounts under **Accounts**. Run `broadcom` to start all three again.
 
-Point Claude Code here at it:
+In another terminal, connect Claude Code to the pool.
 
 ```sh
 BROADCOM_KEY=$(head -1 ~/.config/broadcom-proxy/client-keys) broadcom connect http://127.0.0.1:8317
 ```
 
-To reach it from other machines, set `listen` in `~/.config/broadcom-proxy/config.json` to an address they can reach ([config](crates/proxy#config)).
+Run one pool per set of logins. Two pools refreshing the same credentials sign each other out.
 
-Run one pool per set of logins: two pools signed in to the same accounts rotate each other's refresh tokens and sign each other out.
+[Pool configuration](crates/proxy#config) · [Coming from CLIProxyAPI](crates/proxy#coming-from-cliproxyapi) · [Install the proxy alone](crates/proxy#start)
 
-## Use a pool
+## Connect another machine
 
-On any other machine:
+Forward a private HTTPS address to `127.0.0.1:8317` on the pool host. On the other machine, substitute that address for `https://pool.example.com`.
 
 ```sh
 curl -fsSL https://github.com/AVGVSTVS96/broadcom/releases/latest/download/install.sh | sh -s -- connect https://pool.example.com
 ```
 
-Or `broadcom connect <url>` where it's installed. It asks for one of the pool's client keys (agents set `BROADCOM_KEY`), checks the pool takes it, sets `ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN` in `~/.claude/settings.json`, and has Claude Code answer once through the pool. It works the same with a [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) pool.
-
-The pool alone is also on crates.io: `cargo install broadcom-proxy`. [Its README](crates/proxy) covers config and running it as a service.
+If BROADCOM is already installed, run `broadcom connect <url>`. Enter a client key from the pool host or set `BROADCOM_KEY`. The command checks the key, sets `ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN` in `~/.claude/settings.json` and asks Claude Code for a reply. `broadcom connect` also works with [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI).
 
 ## Develop
 
-| Folder                         | What it is                                                                                              |
-| ------------------------------ | ------------------------------------------------------------------------------------------------------- |
-| [`apps/web`](apps/web)         | the dashboard, for a [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) pool or broadcom-proxy |
-| [`crates/proxy`](crates/proxy) | broadcom-proxy: one address for all your Claude subscriptions                                           |
-| [`crates/usage`](crates/usage) | broadcom-usage: collects agent usage and answers the dashboard's Usage views                            |
+| Component                     | What it does                                                                          |
+| ----------------------------- | ------------------------------------------------------------------------------------- |
+| [Proxy](crates/proxy)         | Routes Claude requests, manages Claude and ChatGPT sign-ins and records each attempt. |
+| [Usage service](crates/usage) | Matches local session logs to proxy receipts so each request counts once.             |
+| [Dashboard](apps/web)         | Shows live sessions, limit forecasts and usage by agent, project, model and account.  |
 
-Next.js 16, shadcn on Base UI, Tailwind 4, Effect 4.
+With the pool and usage service running, start the dashboard from source.
 
 ```sh
 bun install
-BROADCOM_PROXY=http://127.0.0.1:8317 bun --filter @broadcom/web dev
+BROADCOM_KEY_FILE="$HOME/.config/broadcom-proxy/management-key" bun --filter @broadcom/web dev
 ```
 
-`BROADCOM_KEY_FILE` points at the proxy's management key (default `~/.config/broadcom/key`). The key stays on the server.
+`BROADCOM_PROXY` defaults to `http://127.0.0.1:8317` and `BROADCOM_USAGE` to `http://127.0.0.1:8320`. Both use the same management key, which stays on the server.
+
+Run `bun run check` to check the dashboard and both Rust crates.
 
 ### Add pages
 

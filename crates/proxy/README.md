@@ -1,8 +1,6 @@
 # broadcom-proxy
 
-One address for all your Claude subscriptions. Point Claude Code at it and each request goes out on the plan with the most room left, so several Pro or Max accounts work like one bigger one.
-
-It's a small Rust port of the Claude account pool in [AVGVSTVS96/CLIProxyAPI](https://github.com/AVGVSTVS96/CLIProxyAPI), a fork of [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI), and reads CLIProxyAPI's login files, so the two can share them. It forwards what Claude Code sends and swaps only the credential: no client disguise, no prompt rewriting, no TLS games.
+A self-hosted Claude account pool for Claude Code and the Agent SDK. The proxy picks an account for each session and forwards the request body unchanged.
 
 ```
 claude ─┐                        ┌─▶ Max account A
@@ -12,7 +10,7 @@ claude ─┘   127.0.0.1:8317       └─▶ Pro account C   (then API keys)
 
 ## Start
 
-[BROADCOM's install](https://github.com/AVGVSTVS96/broadcom#install) sets up this pool with its dashboard, no Rust needed. For the pool alone:
+[Install BROADCOM](https://github.com/AVGVSTVS96/broadcom#run-a-pool) for the pool and dashboard. To install just the pool from crates.io, use Cargo.
 
 ```sh
 cargo install broadcom-proxy
@@ -36,7 +34,7 @@ That checks the pool takes the key, sets `ANTHROPIC_BASE_URL` and `ANTHROPIC_AUT
 4. **Then free credit, then paid extra usage.** Once no plan has room, the pool spends what costs nothing before what costs money:
    - **Free credit**: API keys marked `free`, drawing on credit you don't pay for, like the monthly API credit a Max or Ultra plan includes, claimed into an API organization with no card on file. Anthropic counts that credit for the API, the Agent SDK and `claude -p`, not interactive Claude Code, and a key with no balance answers "credit balance is too low", so the pool moves on.
    - **Paid extra usage**, last: a plan past its limits, which Anthropic serves only as extra usage on an account that has it turned on in Claude's settings, then paid API keys, each only while the plan account it names has extra usage on. That switch is the owner's yes to paying; while it's off, nothing paid is spent.
-5. **Held resets.** When every account has used its week, the pool spends a held weekly reset, if one has any.
+5. **Held resets.** The pool saves weekly resets for gaps of 12 hours or more, unless a reset is about to expire.
 
 ## Config
 
@@ -68,7 +66,11 @@ systemctl --user enable --now broadcom-proxy.socket
 
 ## Coming from CLIProxyAPI
 
-Set `credentialsDir` to CLIProxyAPI's auth directory (`~/.cli-proxy-api` unless you changed it). Stop CLIProxyAPI before starting this one with `accountOwner: true`, or run this one with `accountOwner: false` beside it to compare. Going back is starting CLIProxyAPI on the same files.
+The scheduler began in [a fork of CLIProxyAPI](https://github.com/AVGVSTVS96/CLIProxyAPI). The Rust proxy reads the same login files.
+
+1. Set `credentialsDir` to CLIProxyAPI's auth directory (usually `~/.cli-proxy-api`).
+2. Stop CLIProxyAPI before starting `broadcom-proxy`. Only one process can refresh those logins.
+3. To switch back, stop `broadcom-proxy` and restart CLIProxyAPI on the same files.
 
 ## What it writes and serves
 
