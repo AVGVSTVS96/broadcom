@@ -186,7 +186,13 @@ pub async fn read_usage(app: &App, account: &str, token: &str, now: i64) {
     let Some(a) = state.account_mut(account) else {
         return;
     };
-    a.needs_reauth = status == 401;
+    if a.login.get("access_token") != token {
+        return;
+    }
+    // A rate limit or outage says nothing about a rejected refresh token.
+    if status == 401 || status == 200 {
+        a.needs_reauth = status == 401;
+    }
     if status == 429 {
         a.sample_after = now + retry.map_or(15 * MINUTE, |s| s * 1000);
     }

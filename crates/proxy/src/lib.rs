@@ -29,6 +29,7 @@ pub fn router(app: Arc<app::App>) -> Router {
         .route("/api/hello", get(|| async { StatusCode::OK }))
         .route("/healthz", get(|| async { StatusCode::OK }))
         .nest("/v8/management", manage::router(app.clone()))
+        .nest("/v0/management", manage::usage_router(app.clone()))
         .with_state(app)
         // WHY: axum's default 2 MB cap rejects a conversation with a few screenshots; Anthropic takes 32 MB.
         .layer(DefaultBodyLimit::max(32 << 20))

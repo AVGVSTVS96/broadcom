@@ -88,6 +88,8 @@ JSON over HTTP under `/v8/management`, bearer management key. Shapes match BROAD
 - `GET /oauth/auth-url?provider=claude|codex[&name=<file>]` → `{state, url, flow, user_code?}`; `GET /oauth/status?state=` → `{status: "wait"|"ok"|"error", error?}`; `POST /oauth/callback {provider, code, state}` (or `{provider, redirect_url}`) for Claude; `DELETE /oauth/session?state=`. Both flows work from any device: Claude's hosted page shows a code to paste, ChatGPT's device page takes a code. Claude logins enter the routing pool. Both providers support token refresh.
 - `POST /pool/resets/{account}/spend`.
 
+T3 Code reads Claude limits with the same management key under `/v0/management`. `GET /auth-files` lists Claude accounts. `POST /api-call` accepts only a GET for Anthropic's OAuth usage endpoint and ignores caller-supplied headers.
+
 Anything that writes credentials, refreshes or spends is refused (409) unless the proxy is the account owner.
 
 ## Config

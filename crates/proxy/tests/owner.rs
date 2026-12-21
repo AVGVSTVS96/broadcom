@@ -18,7 +18,7 @@ use axum::{
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use broadcom_proxy::{
-    app::{App, Endpoints},
+    app::{App, Endpoints, Inbound},
     config::Config,
     files, oauth, sampler,
 };
@@ -102,9 +102,12 @@ async fn upstream(
         "/v1/messages" if bearer.starts_with("stale") => {
             (StatusCode::UNAUTHORIZED, "{}").into_response()
         }
+        "/v1/models" => ok(json!({"data": [{"id":"claude-new"}]})),
         "/v1/messages" => ok(
-            json!({"id": "msg_1", "usage": {"input_tokens": 1, "output_tokens": 1}, "served": bearer}),
+            json!({"id": "msg_1", "model": json_body["model"], "usage": {"input_tokens": 1, "output_tokens": 1}, "served": bearer}),
         ),
+        "/api/oauth/usage" if bearer == "expired" => StatusCode::TOO_MANY_REQUESTS.into_response(),
+        "/api/oauth/usage" if bearer == "stale" => StatusCode::UNAUTHORIZED.into_response(),
         "/api/oauth/usage" => {
             let spent = *up.reset_spent.lock().unwrap();
             let week_ends = files::utc(now + 3 * 24 * 3_600_000);
@@ -273,6 +276,25 @@ fn read(path: &Path) -> Value {
 }
 
 #[tokio::test]
+async fn the_provider_lists_models_and_receives_even_unlisted_model_ids_unchanged() {
+    let dir = tempfile::tempdir().unwrap();
+    login(dir.path(), "a", "token-a", &json!({}));
+    let o = owner(dir).await;
+    let models = o
+        .http
+        .get(format!("{}/v1/models", o.proxy))
+        .bearer_auth("client-key")
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(models["data"][0]["id"], "claude-new");
+    assert_eq!(o.send().await.1["model"], "claude-x");
+}
+
+#[tokio::test]
 async fn a_refused_token_is_refreshed_once_for_every_request_waiting_on_it() {
     let dir = tempfile::tempdir().unwrap();
     let path = login(dir.path(), "a", "stale", &json!({"note": "kept"}));
@@ -393,6 +415,84 @@ async fn a_dead_refresh_token_signs_the_account_out_and_a_signed_out_account_sti
     assert_eq!(file("claude-a.json")["status"], "error");
     assert!(file("claude-b.json").get("requires_sign_in").is_none());
     assert_eq!(file("claude-b.json")["status"], "active");
+}
+
+#[tokio::test]
+async fn a_usage_probe_cannot_revive_a_dead_login_or_retire_a_new_token() {
+    let dir = tempfile::tempdir().unwrap();
+    login(
+        dir.path(),
+        "a",
+        "expired",
+        &json!({"refresh_token":"dead","expired":"2000-01-01T00:00:00Z"}),
+    );
+    login(dir.path(), "b", "token-b", &json!({}));
+    let o = owner(dir).await;
+    oauth::refresh_due(&o.app).await;
+    let now = files::now_ms();
+    sampler::read_usage(&o.app, "a", "expired", now).await;
+    sampler::read_usage(&o.app, "b", "stale", now).await;
+    let route = o.app.route(&Inbound::default(), now);
+    assert_eq!(route.targets.len(), 1);
+    assert_eq!(route.targets[0].id(), "b");
+    assert!(o.app.state().account_mut("a").unwrap().needs_reauth);
+}
+
+#[tokio::test]
+async fn the_usage_reader_can_only_get_claude_limits_with_the_management_key() {
+    let dir = tempfile::tempdir().unwrap();
+    login(dir.path(), "a", "token-a", &json!({}));
+    let o = owner(dir).await;
+    let base = format!("{}/v0/management", o.proxy);
+    let files = |key| {
+        o.http
+            .get(format!("{base}/auth-files"))
+            .bearer_auth(key)
+            .send()
+    };
+    assert_eq!(files("client-key").await.unwrap().status(), 401);
+    let list = files("admin-key")
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    let file = &list["files"][0];
+    assert_eq!(file["id"], "claude-a.json");
+    assert_eq!(file["provider"], "claude");
+    assert!(!list.to_string().contains("token-a"));
+    let call = |key: &str, method: &str, url: &str| {
+        o.http.post(format!("{base}/api-call"))
+        .bearer_auth(key)
+        .json(&json!({"auth_index":file["auth_index"],"method":method,"url":url,"header":{"Authorization":"Bearer $TOKEN$"}}))
+        .send()
+    };
+    let usage = "https://api.anthropic.com/api/oauth/usage";
+    assert_eq!(
+        call("client-key", "GET", usage).await.unwrap().status(),
+        401
+    );
+    assert_eq!(
+        call("admin-key", "POST", usage).await.unwrap().status(),
+        400
+    );
+    assert_eq!(
+        call("admin-key", "GET", "https://example.com")
+            .await
+            .unwrap()
+            .status(),
+        400
+    );
+    let response = call("admin-key", "GET", usage)
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(response["status_code"], 200);
+    let body: Value = serde_json::from_str(response["body"].as_str().unwrap()).unwrap();
+    assert_eq!(body["seven_day"]["utilization"], 100.0);
+    assert_eq!(body["cedar_ember"]["grants"][0]["id"], "g1");
 }
 
 #[tokio::test]

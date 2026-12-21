@@ -43,6 +43,59 @@ pub fn router(app: Arc<App>) -> Router<Arc<App>> {
         .layer(middleware::from_fn_with_state(app, authorize))
 }
 
+/// The two reads used by T3 Code's CLIProxyAPI usage source.
+pub fn usage_router(app: Arc<App>) -> Router<Arc<App>> {
+    Router::new()
+        .route("/auth-files", get(usage_accounts))
+        .route("/api-call", post(usage_call))
+        .layer(middleware::from_fn_with_state(app, authorize))
+}
+
+async fn usage_accounts(State(app): State<Arc<App>>) -> Response {
+    let state = app.state();
+    let files: Vec<_> = state
+        .accounts
+        .iter()
+        .map(|a| {
+            json!({
+                "id": a.login.name(), "auth_index": a.id(), "provider": "claude",
+                "email": a.login.get("email"), "disabled": a.login.disabled(),
+            })
+        })
+        .collect();
+    no_store(json!({"files": files}))
+}
+
+#[derive(Deserialize)]
+struct UsageCall {
+    auth_index: String,
+    method: String,
+    url: String,
+}
+
+async fn usage_call(State(app): State<Arc<App>>, Json(call): Json<UsageCall>) -> Response {
+    if call.method != "GET" || call.url != "https://api.anthropic.com/api/oauth/usage" {
+        return fail(StatusCode::BAD_REQUEST, "Only Claude usage is available.");
+    }
+    let token = app
+        .state()
+        .accounts
+        .iter()
+        .find(|a| a.id() == call.auth_index && !a.login.disabled() && !a.needs_reauth)
+        .map(|a| a.login.get("access_token").to_owned());
+    let Some(token) = token else {
+        return no_store(json!({"status_code": 401, "body": ""}));
+    };
+    let Ok(response) = sampler::anthropic_get(&app, &token, "/api/oauth/usage").await else {
+        return fail(StatusCode::BAD_GATEWAY, "Couldn't read Claude usage.");
+    };
+    let status = response.status().as_u16();
+    let Ok(body) = response.text().await else {
+        return fail(StatusCode::BAD_GATEWAY, "Couldn't read Claude usage.");
+    };
+    no_store(json!({"status_code": status, "body": body}))
+}
+
 async fn authorize(State(app): State<Arc<App>>, request: Request, next: Next) -> Response {
     let bearer = request
         .headers()
@@ -212,7 +265,7 @@ pub fn snapshot(app: &App, policy: Policy, revision: &str) -> (Vec<Value>, Value
         format!("New work goes to {}", a.label())
     } else if state.enabled_keys().any(|k| k.free && k.cool_until <= now) {
         "New work uses free credit".into()
-    } else if enabled.iter().any(|a| !a.needs_reauth && a.extra_usage)
+    } else if enabled.iter().any(|a| a.extra_usage)
         || state.enabled_keys().any(|k| !k.free && k.cool_until <= now)
     {
         "New work uses paid extra usage".into()
