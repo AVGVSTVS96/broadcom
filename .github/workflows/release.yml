@@ -69,8 +69,21 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install
+      - name: Verify an existing publication before retrying
+        id: registry
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          checksum=$(curl -fsS --retry 3 https://index.crates.io/br/oa/broadcom-proxy |
+            jq -r --arg v "$version" 'select(.vers == $v) | .cksum')
+          if [ -n "$checksum" ]; then
+            cargo package --locked --no-verify -p broadcom-proxy
+            echo "$checksum  target/package/broadcom-proxy-$version.crate" | sha256sum -c -
+            echo "published=true" >> "$GITHUB_OUTPUT"
+          fi
       - uses: rust-lang/crates-io-auth-action@v1
+        if: steps.registry.outputs.published != 'true'
         id: auth
       - run: cargo publish --locked -p broadcom-proxy
+        if: steps.registry.outputs.published != 'true'
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
